@@ -62,4 +62,4 @@ Sources/phase-mcp/   stdio ↔ HTTP bridge
 Tests/               DSP sanity across every engine/preset/filter/effect, MCP end-to-end
 ```
 
-The audio engine renders in 32-sample control blocks inside an `AVAudioSourceNode`. The UI and MCP edit an immutable `Project` value; each change is compiled into a sorted event snapshot and handed to the audio thread through a lock-free-on-the-audio-side command queue.
+The audio engine renders in 32-sample control blocks inside an `AVAudioSourceNode`. The UI and MCP edit an immutable `Project` value; each change is compiled into a sorted event snapshot and handed to the audio thread through a command queue the audio thread only ever try-locks, so it never blocks.
