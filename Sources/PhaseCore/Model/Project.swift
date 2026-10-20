@@ -47,6 +47,22 @@ public struct EffectSlot: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Sends a track's notes to an external MIDI destination.
+public struct MIDIRoute: Codable, Equatable, Sendable {
+    /// Destination display name (portable across machines; resolved at playback).
+    public var device: String
+    /// MIDI channel 1–16.
+    public var channel: Int
+    /// Also play the track's internal synth.
+    public var playInternal: Bool
+
+    public init(device: String, channel: Int = 1, playInternal: Bool = false) {
+        self.device = device
+        self.channel = min(max(channel, 1), 16)
+        self.playInternal = playInternal
+    }
+}
+
 public struct Track: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
@@ -58,6 +74,7 @@ public struct Track: Codable, Equatable, Identifiable, Sendable {
     public var solo: Bool
     public var effects: [EffectSlot]
     public var clips: [Clip]
+    public var midiOut: MIDIRoute?
 
     public init(id: String, name: String, colorIndex: Int, patch: SynthPatch = SynthPatch()) {
         self.id = id; self.name = name; self.colorIndex = colorIndex; self.patch = patch

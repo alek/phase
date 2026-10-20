@@ -18,6 +18,14 @@ final class TrackProcessor {
     /// Held notes in mono/legato mode: (tag, pitch), most recent last.
     var monoStack: [(tag: Int, pitch: Int)] = []
 
+    // External MIDI output
+    var midiSender: MIDISender?
+    var midiTarget: MIDITarget?
+    var playInternal = true
+    var audible = true
+    /// Notes currently held on the MIDI target: (tag, pitch).
+    var midiHeld: [(tag: Int, pitch: Int)] = []
+
     let mixL = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
     let mixR = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
 
@@ -31,6 +39,7 @@ final class TrackProcessor {
         self.patch = patch
         pendingOffs.reserveCapacity(256)
         monoStack.reserveCapacity(32)
+        midiHeld.reserveCapacity(128)
     }
 
     deinit { mixL.deallocate(); mixR.deallocate() }
@@ -40,6 +49,11 @@ final class TrackProcessor {
             for v in voices { v.kill() }
             monoStack.removeAll(keepingCapacity: true)
         }
+        if t.midi != midiTarget { flushMIDI() }
+        midiTarget = t.midi
+        playInternal = t.playInternal
+        audible = t.audible
+        if !playInternal { for v in voices { v.release(engine: patch.engine) } }
         patch = t.patch
         events = t.events
         seek(beat)
@@ -99,6 +113,12 @@ final class TrackProcessor {
         let tag = tagCounter
         let sr = ctx.sampleRate
 
+        if let target = midiTarget, let sender = midiSender, audible {
+            sender.noteOn(target, pitch: pitch, velocity: velocity)
+            midiHeld.append((tag, pitch))
+        }
+        if !playInternal { return tag }
+
         if patch.engine != .drums && patch.voice.mode != .poly {
             let v = voices[0]
             let legato = patch.voice.mode == .legato && v.active && !v.released && !monoStack.isEmpty
@@ -135,6 +155,10 @@ final class TrackProcessor {
     }
 
     func noteOff(tag: Int) {
+        if let i = midiHeld.firstIndex(where: { $0.tag == tag }) {
+            if let target = midiTarget { midiSender?.noteOff(target, pitch: midiHeld[i].pitch) }
+            midiHeld.remove(at: i)
+        }
         if patch.engine != .drums && patch.voice.mode != .poly {
             guard let idx = monoStack.firstIndex(where: { $0.tag == tag }) else { return }
             let wasTop = idx == monoStack.count - 1
@@ -152,6 +176,7 @@ final class TrackProcessor {
     }
 
     func noteOff(pitch: Int) {
+        for h in midiHeld where h.pitch == pitch { noteOff(tag: h.tag) }
         if patch.engine != .drums && patch.voice.mode != .poly {
             for e in monoStack where e.pitch == pitch { noteOff(tag: e.tag) }
             return
@@ -159,7 +184,16 @@ final class TrackProcessor {
         for v in voices where v.active && v.pitch == pitch { v.release(engine: patch.engine) }
     }
 
+    /// Releases every note held on the current MIDI target.
+    func flushMIDI(panic: Bool = false) {
+        guard let target = midiTarget, let sender = midiSender else { midiHeld.removeAll(keepingCapacity: true); return }
+        for h in midiHeld { sender.noteOff(target, pitch: h.pitch) }
+        midiHeld.removeAll(keepingCapacity: true)
+        if panic { sender.allNotesOff(target) }
+    }
+
     func allNotesOff() {
+        flushMIDI(panic: true)
         pendingOffs.removeAll(keepingCapacity: true)
         monoStack.removeAll(keepingCapacity: true)
         for v in voices { v.release(engine: patch.engine) }

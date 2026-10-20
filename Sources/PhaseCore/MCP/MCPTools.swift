@@ -67,6 +67,7 @@ public final class MCPTools {
     4. Refine with transform_notes (transpose, quantize, scale snap, humanize), duplicate_clip to arrange, add_effect for space and color.
     5. transport play to let the user listen; analyze_mix to check levels/clipping/spectral balance objectively since you cannot hear; export_audio to write a WAV.
     Drum tracks use General MIDI notes: 36 kick, 37 rim, 38 snare, 39 clap, 42 closed hat, 44 pedal hat, 46 open hat, 41/45/48 toms, 49 crash, 51 ride, 56 cowbell.
+    Tracks can drive external MIDI gear (list_midi_devices, set_midi_output).
     Every edit is undoable (history tool).
     """
 
@@ -149,7 +150,13 @@ public final class MCPTools {
 
     func trackJSON(_ t: Track, index: Int, notes: Bool) -> JSONDict {
         ["id": t.id, "index": index, "name": t.name, "engine": t.patch.engine.rawValue, "volume_db": r1(t.volumeDb), "pan": r4(t.pan),
-         "mute": t.mute, "solo": t.solo, "effects": t.effects.map(effectJSON), "clips": t.clips.map { clipJSON($0, notes: notes) }]
+         "mute": t.mute, "solo": t.solo, "effects": t.effects.map(effectJSON), "clips": t.clips.map { clipJSON($0, notes: notes) },
+         "midi_out": t.midiOut.map(routeJSON) ?? NSNull()]
+    }
+
+    func routeJSON(_ r: MIDIRoute) -> JSONDict {
+        let connected = studio.midiHub?.resolve(r.device) != nil
+        return ["device": r.device, "channel": r.channel, "play_internal": r.playInternal, "connected": connected]
     }
 
     func patchJSON(_ p: SynthPatch) -> JSONDict {
@@ -358,6 +365,41 @@ public final class MCPTools {
             let name = s.project.tracks[i].name
             s.removeTrack(i)
             return ["removed": name, "tracks_left": s.project.tracks.count] as JSONDict
+        }
+
+        tool("unmute_all", "Clear mute and solo on every track so everything is audible.", O([:])) { _ in
+            s.unmuteAll()
+            return ["tracks": s.project.tracks.map { ["id": $0.id, "name": $0.name, "mute": $0.mute, "solo": $0.solo] as JSONDict }] as JSONDict
+        }
+
+        tool("list_midi_devices", "List MIDI output destinations (hardware synths, interfaces, IAC buses, other apps, and Phase's own \"\(MIDIHub.virtualName)\" port that DAWs can record), connected MIDI inputs, and each track's current MIDI routing.",
+             O([:]), readOnly: true) { _ in
+            guard let hub = s.midiHub else { throw StudioError("MIDI is not available in this session.") }
+            return [
+                "outputs": hub.destinations().map { ["name": $0.name, "virtual": $0.isVirtual] as JSONDict },
+                "inputs": hub.inputNames(),
+                "routes": s.project.tracks.compactMap { t in t.midiOut.map { ["track": t.id, "name": t.name].merging(self.routeJSON($0)) { a, _ in a } } },
+            ] as JSONDict
+        }
+
+        tool("set_midi_output", "Send a track's notes (sequenced and live) to an external MIDI device on a channel. By default the internal synth goes silent for that track so the hardware is heard instead; set play_internal to layer both. Pass device \"none\" to return to the internal synth only. Mute/solo apply to MIDI too. Offline exports render the internal synth.",
+             O(["track": trackRef, "device": S("Output name from list_midi_devices (case-insensitive, partial match ok), or \"none\""),
+                "channel": I("MIDI channel 1–16 (default 1)"), "play_internal": B("Also play the internal synth (default false)")], ["track", "device"])) { a in
+            let i = try s.trackIndex(a["track"])
+            guard let dev = a.str("device") else { throw StudioError("Missing device.") }
+            if ["none", "off", "internal", ""].contains(dev.lowercased()) {
+                s.setMIDIOut(i, nil)
+                return ["track": s.project.tracks[i].id, "midi_out": NSNull()] as JSONDict
+            }
+            guard let hub = s.midiHub else { throw StudioError("MIDI is not available in this session.") }
+            guard let match = hub.resolve(dev) else {
+                throw StudioError("No MIDI output matching '\(dev)'. Available: \(hub.destinations().map(\.name).joined(separator: ", ")).")
+            }
+            let current = s.project.tracks[i].midiOut
+            let route = MIDIRoute(device: match.name, channel: a.int("channel") ?? current?.channel ?? 1,
+                                  playInternal: a.bool("play_internal") ?? current?.playInternal ?? false)
+            s.setMIDIOut(i, route)
+            return ["track": s.project.tracks[i].id, "midi_out": self.routeJSON(route)] as JSONDict
         }
 
         tool("duplicate_track", "Copy a track (synth, effects and clips) to a new track right below it.", O(["track": trackRef], ["track"])) { a in

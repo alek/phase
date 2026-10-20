@@ -11,6 +11,7 @@ public enum EngineCommand {
     /// Schedules notes relative to now (seconds), independent of the transport.
     case audition(track: String, notes: [(offset: Double, pitch: Int, velocity: Double, duration: Double)])
     case panic
+    case attachMIDI(MIDISender, latency: Double)
 }
 
 public struct EngineStatus {
@@ -68,6 +69,16 @@ public final class EngineCore {
     private var anBands = [Biquad](repeating: Biquad(), count: 3)
     private var anBandSq = [0.0, 0.0, 0.0]
 
+    /// Set before rendering starts when MIDI output is available (never for offline renders).
+    var midiSender: MIDISender?
+    /// Seconds between render time and the sound leaving the speakers; added to MIDI timestamps.
+    var outputLatency = 0.0
+    private let hostTicksPerSecond: Double = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return 1e9 * Double(tb.denom) / Double(tb.numer)
+    }()
+
     public init(sampleRate: Double) {
         self.sampleRate = sampleRate
         limiterRelease = exp(-1 / (0.08 * sampleRate))
@@ -123,6 +134,10 @@ public final class EngineCore {
             for n in notes {
                 auditions.append((id, Int(n.offset * sampleRate), n.pitch, n.velocity, Int(n.duration * sampleRate), 0))
             }
+        case let .attachMIDI(sender, latency):
+            midiSender = sender
+            outputLatency = latency
+            for t in tracks { t.midiSender = sender }
         case .panic:
             auditions.removeAll()
             for t in tracks { t.allNotesOff(); for v in t.voices { v.kill() } }
@@ -138,10 +153,12 @@ public final class EngineCore {
         var map: [String: TrackProcessor] = [:]
         for t in p.tracks {
             let proc = trackMap[t.id] ?? TrackProcessor(id: t.id, patch: t.patch)
+            proc.midiSender = midiSender
             proc.load(t, ctx: ctx, beat: beat)
             next.append(proc)
             map[t.id] = proc
         }
+        for (id, old) in trackMap where map[id] == nil { old.flushMIDI() }
         tracks = next
         trackMap = map
         var fx: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
@@ -160,13 +177,18 @@ public final class EngineCore {
 
     // MARK: Rendering
 
-    public func render(frames: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>) {
+    /// `hostTime` is the mach host time of the buffer's first frame (0 if unknown); it timestamps MIDI output.
+    public func render(frames: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, hostTime: UInt64 = 0) {
+        if let m = midiSender { m.time = hostTime == 0 ? 0 : hostTime + UInt64(outputLatency * hostTicksPerSecond) }
         drain()
         let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo)
         let beatsPerSample = tempo / 60 / sampleRate
         var offset = 0
         while offset < frames {
             let n = min(kBlock, frames - offset)
+            if let m = midiSender, hostTime != 0 {
+                m.time = hostTime + UInt64((outputLatency + Double(offset) / sampleRate) * hostTicksPerSecond)
+            }
             if playing { advanceSequencer(n, beatsPerSample: beatsPerSample, ctx: ctx) }
             processAuditions(n, ctx: ctx)
 

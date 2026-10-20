@@ -6,11 +6,13 @@ A native macOS synthesizer studio you can compose in by hand or hand over entire
 - **Shared voice section**: multimode filter (12/24 dB SVF, ladder, HP, BP, notch) with drive, key tracking and envelope; amp and mod envelopes; two tempo-syncable LFOs; a 6-slot modulation matrix; poly/mono/legato modes with glide.
 - **Effects** on every track and the master bus: drive, bitcrush, chorus, phaser, tempo-synced delay, reverb, 3-band EQ, compressor, autofilter. A safety limiter sits on the master.
 - **Composition**: an arrangement timeline with clips, a piano roll, a loop region, undo/redo, save/open (JSON), and 24-bit WAV export.
-- **MCP server built in**: 31 tools give an agent full control, from sound design through arrangement to mixing and export.
+- **MIDI out per track**: send any track's notes to a hardware synth, interface, IAC bus or another app on its own channel (sample-timed, latency-compensated), with or without the internal synth. Phase also publishes a "Phase Virtual Out" port so a DAW can record it. Mute and solo apply to MIDI as well.
+- **Play live**: a connected MIDI keyboard plays the selected track. Without one, the computer keyboard does (A–' for white keys, W E T Y U O P for black keys, Z/X to shift octaves, C/V for velocity), and held notes light up on the on-screen keyboard and the piano roll.
+- **MCP server built in**: 34 tools give an agent full control, from sound design through arrangement to mixing and export.
 
 ## Build
 
-Requires macOS 14+ and Xcode 16+ (Swift 5.10+).
+Requires macOS 15+ and Xcode 16+ (Swift 6 toolchain).
 
 ```sh
 scripts/build-app.sh            # → build/Phase.app
@@ -42,7 +44,8 @@ Set `PHASE_MCP_PORT` (for the app and the bridge) to use a different port. The A
 |---|---|
 | Inspect | `get_project`, `get_track`, `get_clip`, `describe_synth`, `list_presets` |
 | Song | `new_project`, `set_song`, `transport`, `history`, `save_project`, `open_project` |
-| Tracks & sound | `add_track`, `update_track`, `remove_track`, `duplicate_track`, `set_synth` |
+| Tracks & sound | `add_track`, `update_track`, `remove_track`, `duplicate_track`, `unmute_all`, `set_synth` |
+| MIDI | `list_midi_devices`, `set_midi_output` |
 | Effects | `add_effect`, `update_effect`, `remove_effect` |
 | Clips & notes | `add_clip`, `update_clip`, `duplicate_clip`, `remove_clip`, `add_notes`, `remove_notes`, `add_chords`, `add_drum_pattern`, `transform_notes`, `play_notes` |
 | Render | `analyze_mix`, `export_audio` |

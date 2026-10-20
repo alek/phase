@@ -10,6 +10,17 @@ public final class AudioHost {
     public private(set) var running = false
     public private(set) var lastError: String?
 
+    static let ticksPerSecond: Double = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return 1e9 * Double(tb.denom) / Double(tb.numer)
+    }()
+
+    /// Enables MIDI output from the render thread through `hub`'s port.
+    public func attachMIDI(_ hub: MIDIHub) {
+        core.send(.attachMIDI(MIDISender(port: hub.port), latency: engine.outputNode.presentationLatency))
+    }
+
     public init() {
         let hwRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
         let sr = hwRate > 0 ? hwRate : 48000
@@ -17,15 +28,17 @@ public final class AudioHost {
         let format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2)!
         let core = self.core
         let scratch = UnsafeMutablePointer<Float>.allocate(capacity: 8192)
-        source = AVAudioSourceNode(format: format) { _, _, frameCount, abl -> OSStatus in
+        source = AVAudioSourceNode(format: format) { _, ts, frameCount, abl -> OSStatus in
+            let hostTime = ts.pointee.mFlags.contains(.hostTimeValid) ? ts.pointee.mHostTime : 0
             let list = UnsafeMutableAudioBufferListPointer(abl)
             guard let l = list[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
             let r = list.count > 1 ? (list[1].mData?.assumingMemoryBound(to: Float.self) ?? scratch) : scratch
-            var done = 0
             let total = Int(frameCount)
+            var done = 0
             while done < total {
                 let n = min(8192, total - done)
-                core.render(frames: n, left: l + done, right: (r == scratch ? scratch : r + done))
+                let t = hostTime == 0 ? 0 : hostTime + UInt64(Double(done) / sr * AudioHost.ticksPerSecond)
+                core.render(frames: n, left: l + done, right: (r == scratch ? scratch : r + done), hostTime: t)
                 done += n
             }
             return noErr

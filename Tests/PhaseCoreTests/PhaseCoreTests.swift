@@ -219,3 +219,82 @@ final class PerformanceTests: XCTestCase {
         XCTAssertGreaterThan(a.seconds / elapsed, 5)
     }
 }
+
+import CoreMIDI
+
+/// Collects MIDI 1.0 UMP words arriving at a virtual destination.
+final class MIDISink {
+    var client = MIDIClientRef()
+    var dest = MIDIEndpointRef()
+    private let lock = NSLock()
+    private var _words: [UInt32] = []
+    var words: [UInt32] { lock.lock(); defer { lock.unlock() }; return _words }
+
+    init(name: String) {
+        MIDIClientCreateWithBlock("PhaseTest" as CFString, &client, nil)
+        MIDIDestinationCreateWithProtocol(client, name as CFString, ._1_0, &dest) { [weak self] list, _ in
+            guard let self else { return }
+            for packet in list.unsafeSequence() {
+                let n = Int(packet.pointee.wordCount)
+                withUnsafeBytes(of: packet.pointee.words) { raw in
+                    let w = raw.bindMemory(to: UInt32.self)
+                    self.lock.lock(); self._words += (0..<n).map { w[$0] }; self.lock.unlock()
+                }
+            }
+        }
+    }
+    deinit { MIDIEndpointDispose(dest); MIDIClientDispose(client) }
+}
+
+@MainActor
+final class MIDITests: XCTestCase {
+    func testTrackRoutesNotesToMIDIDevice() async throws {
+        let sink = MIDISink(name: "Phase Test Sink")
+        let studio = Studio(audio: false, midi: true, project: Project())
+        guard let hub = studio.midiHub else { throw XCTSkip("CoreMIDI unavailable") }
+        XCTAssertNotNil(hub.resolve("Phase Test Sink"), "virtual destination not visible: \(hub.destinations().map(\.name))")
+
+        let d = MCPDispatcher(studio: studio)
+        let t = try studio.addTrack(preset: "Init Saw")
+        _ = studio.addClip(track: 0, start: 0, length: 4, notes: [Note(pitch: 64, start: 0, duration: 0.5, velocity: 1)])
+        let r = await d.tools.call("set_midi_output", ["track": t, "device": "test sink", "channel": 3])
+        XCTAssertEqual(r["isError"] as? Bool, false, "\(r)")
+        XCTAssertEqual(studio.project.tracks[0].midiOut, MIDIRoute(device: "Phase Test Sink", channel: 3, playInternal: false))
+
+        // Drive the engine like the audio thread would: load, play 1 s.
+        let core = studio.core
+        core.render(frames: 32, left: UnsafeMutablePointer<Float>.allocate(capacity: 32), right: UnsafeMutablePointer<Float>.allocate(capacity: 32)) // drain queued commands (MIDI attach)
+        core.handle(.load(CompiledProject(studio.project, midi: hub)))
+        core.handle(.play)
+        let n = 48000
+        let l = UnsafeMutablePointer<Float>.allocate(capacity: n), rr = UnsafeMutablePointer<Float>.allocate(capacity: n)
+        defer { l.deallocate(); rr.deallocate() }
+        core.render(frames: n, left: l, right: rr)
+        // Internal synth is off for this track.
+        XCTAssertEqual((0..<n).map { abs(l[$0]) }.max() ?? 1, 0, accuracy: 1e-6)
+        try await Task.sleep(for: .milliseconds(300))
+
+        let msgs = sink.words.filter { $0 >> 28 == 0x2 }.map { ($0 >> 16) & 0xFF }
+        XCTAssertTrue(sink.words.contains(0x2092_4000 | 0x7F), "missing note-on ch3 E4 vel127: \(sink.words.map { String($0, radix: 16) })")
+        XCTAssertTrue(msgs.contains(0x82), "missing note-off on ch3")
+
+        // Mute silences MIDI too; unmute_all restores it.
+        studio.updateTrack(0) { $0.mute = true }
+        XCTAssertTrue(studio.anyMutedOrSoloed)
+        _ = await d.tools.call("unmute_all", [:])
+        XCTAssertFalse(studio.anyMutedOrSoloed)
+
+        let off = await d.tools.call("set_midi_output", ["track": t, "device": "none"])
+        XCTAssertEqual(off["isError"] as? Bool, false)
+        XCTAssertNil(studio.project.tracks[0].midiOut)
+    }
+
+    func testOldProjectFilesStillLoad() throws {
+        var obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Studio.demoProject())) as! [String: Any]
+        var tracks = obj["tracks"] as! [[String: Any]]
+        for i in tracks.indices { tracks[i].removeValue(forKey: "midiOut") }
+        obj["tracks"] = tracks
+        let p = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: obj))
+        XCTAssertNil(p.tracks[0].midiOut)
+    }
+}

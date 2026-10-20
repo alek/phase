@@ -1,9 +1,9 @@
-// swift-tools-version:5.10
+// swift-tools-version:6.0
 import PackageDescription
 
 let package = Package(
     name: "Phase",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [
         .executable(name: "Phase", targets: ["Phase"]),
         .executable(name: "phase-mcp", targets: ["phase-mcp"]),
@@ -14,5 +14,6 @@ let package = Package(
         .executableTarget(name: "Phase", dependencies: ["PhaseCore"]),
         .executableTarget(name: "phase-mcp"),
         .testTarget(name: "PhaseCoreTests", dependencies: ["PhaseCore"]),
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )

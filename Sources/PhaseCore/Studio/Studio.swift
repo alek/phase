@@ -15,6 +15,8 @@ public final class LiveState: ObservableObject {
     @Published public internal(set) var masterLevel: Float = 0
     @Published public internal(set) var trackLevels: [String: Float] = [:]
     @Published public internal(set) var scope: [Float] = []
+    /// Pitches held by live input (on-screen keys, computer keyboard, MIDI in), per track id.
+    @Published public internal(set) var heldPitches: [String: Set<Int>] = [:]
 }
 
 public struct ActivityEntry: Identifiable, Sendable {
@@ -40,12 +42,15 @@ public final class Studio: ObservableObject {
 
     public let core: EngineCore
     public let host: AudioHost?
+    public private(set) var midiHub: MIDIHub?
+    @Published public private(set) var midiDestinations: [MIDIDestination] = []
+    @Published public private(set) var midiInputs: [String] = []
     private var undoStack: [Project] = []
     private var redoStack: [Project] = []
     private var lastCoalesce: (key: String, at: Date)?
     private var timer: Timer?
 
-    public init(audio: Bool = true, project: Project? = nil) {
+    public init(audio: Bool = true, midi: Bool? = nil, project: Project? = nil) {
         WavetableBank.warmUp()
         if audio {
             let h = AudioHost()
@@ -55,15 +60,38 @@ public final class Studio: ObservableObject {
             host = nil
             core = EngineCore(sampleRate: 48000)
         }
+        midiHub = nil
         self.project = project ?? Studio.demoProject()
         selectedTrackID = self.project.tracks.first?.id
         selectedClipID = self.project.tracks.first?.clips.first?.id
         sync()
+        if midi ?? audio { startMIDI() }
         if audio {
             timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.poll() }
             }
         }
+    }
+
+    /// Creates the CoreMIDI client, enables per-track MIDI output and routes MIDI input to the
+    /// selected track. Called from init when `midi` is enabled; safe to call again (no-op).
+    public func startMIDI() {
+        guard midiHub == nil, let hub = MIDIHub() else { return }
+        midiHub = hub
+        if let host { host.attachMIDI(hub) } else { core.send(.attachMIDI(MIDISender(port: hub.port), latency: 0)) }
+        midiDestinations = hub.destinations()
+        midiInputs = hub.inputNames()
+        hub.onChange = { [weak self] in
+            guard let self, let hub = self.midiHub else { return }
+            self.midiDestinations = hub.destinations()
+            self.midiInputs = hub.inputNames()
+            self.sync() // re-resolve routes to devices that appeared or vanished
+        }
+        hub.onNoteInput = { [weak self] pitch, velocity in
+            guard let self, let id = self.selectedTrackID else { return }
+            if velocity > 0 { self.noteOn(track: id, pitch: pitch, velocity: velocity) } else { self.noteOff(track: id, pitch: pitch) }
+        }
+        sync()
     }
 
     // MARK: Mutation & undo
@@ -111,7 +139,7 @@ public final class Studio: ObservableObject {
     private func sync() {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
-        core.send(.load(CompiledProject(project)))
+        core.send(.load(CompiledProject(project, midi: midiHub)))
     }
 
     private func validateSelection() {
@@ -219,17 +247,28 @@ public final class Studio: ObservableObject {
 
     public func noteOn(track: String, pitch: Int, velocity: Double = 0.8) {
         core.send(.noteOn(track: track, pitch: pitch, velocity: velocity))
+        live.heldPitches[track, default: []].insert(pitch)
     }
 
     public func noteOff(track: String, pitch: Int) {
         core.send(.noteOff(track: track, pitch: pitch))
+        live.heldPitches[track]?.remove(pitch)
+    }
+
+    /// Releases everything held by live input on every track.
+    public func releaseLiveNotes() {
+        for (track, pitches) in live.heldPitches { for p in pitches { core.send(.noteOff(track: track, pitch: p)) } }
+        live.heldPitches = [:]
     }
 
     public func audition(track: String, notes: [(offset: Double, pitch: Int, velocity: Double, duration: Double)]) {
         core.send(.audition(track: track, notes: notes))
     }
 
-    public func panic() { core.send(.panic) }
+    public func panic() {
+        core.send(.panic)
+        live.heldPitches = [:]
+    }
 
     // MARK: Tracks
 
@@ -257,6 +296,20 @@ public final class Studio: ObservableObject {
         }
         selectedTrackID = id
         return id
+    }
+
+    /// Clears mute (and solo, which silences everything else) on every track.
+    public func unmuteAll() {
+        mutate { p in
+            for i in p.tracks.indices { p.tracks[i].mute = false; p.tracks[i].solo = false }
+        }
+    }
+
+    public var anyMutedOrSoloed: Bool { project.tracks.contains { $0.mute || $0.solo } }
+
+    /// Routes a track's notes to a MIDI destination (nil = internal synth only).
+    public func setMIDIOut(_ index: Int, _ route: MIDIRoute?) {
+        mutate { $0.tracks[index].midiOut = route }
     }
 
     public func removeTrack(_ index: Int) {

@@ -4,13 +4,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Single-window app: ignore AppKit's persisted UI state, which can record a session that
+        // ended with the window closed and then relaunch with no window at all.
+        UserDefaults.standard.set(true, forKey: "ApplePersistenceIgnoreState")
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         // Dev aid: PHASE_SNAPSHOT=/path/out.png writes a PNG of the main window every 2 s.
         if let path = ProcessInfo.processInfo.environment["PHASE_SNAPSHOT"] {
             Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-                guard let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView,
+                guard let view = NSApp.windows.filter({ $0.isVisible && $0.contentView != nil })
+                        .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })?.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
@@ -18,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
 enum EditorTab: String, CaseIterable {
@@ -33,6 +40,7 @@ final class AppModel: ObservableObject {
     @Published var serverState: MCPHTTPServer.State = .starting
     @Published var editorTab: EditorTab = .notes
     @Published var exportMessage: String?
+    let typing = MusicalTyping()
 
     init() {
         studio = Studio()
@@ -44,11 +52,17 @@ final class AppModel: ObservableObject {
         if let t = ProcessInfo.processInfo.environment["PHASE_TAB"], let tab = EditorTab(rawValue: t) { editorTab = tab }
     }
 
-    /// Space / Return / Delete act on the transport and clips unless a text field has focus.
+    /// Space / Return / Delete act on the transport and clips, and letter keys play the selected
+    /// track (musical typing), unless a text field has focus.
     private func installKeyMonitor() {
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
+        NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self else { return event }
             if NSApp.keyWindow?.firstResponder is NSText { return event }
+            if event.type == .keyUp {
+                return typing.keyUp(event.keyCode, studio: studio) ? nil : event
+            }
+            guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
+            if typing.keyDown(event.keyCode, isRepeat: event.isARepeat, studio: studio) { return nil }
             switch event.keyCode {
             case 49: studio.togglePlay(); return nil
             case 36: studio.returnToStart(); return nil
@@ -56,6 +70,12 @@ final class AppModel: ObservableObject {
                 if let id = studio.selectedClipID { try? studio.removeClip(id); return nil }
                 return event
             default: return event
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.typing.releaseAll(studio: self.studio)
             }
         }
     }
@@ -136,10 +156,15 @@ struct PhaseApp: App {
                 .environmentObject(model)
                 .environmentObject(model.studio)
                 .environmentObject(model.studio.live)
+                .environmentObject(model.typing)
                 .frame(minWidth: 1100, minHeight: 720)
                 .preferredColorScheme(scheme)
         }
         .windowStyle(.hiddenTitleBar)
+        // Single-window app: always present the studio at launch rather than restoring a
+        // previous session that may have ended with the window closed.
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.presented)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Project") { model.studio.newProject() }.keyboardShortcut("n")
@@ -171,6 +196,8 @@ struct PhaseApp: App {
             }
             CommandMenu("Track") {
                 Button("Add Track") { _ = try? model.studio.addTrack(preset: "Init Saw") }.keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("Unmute All") { model.studio.unmuteAll() }.keyboardShortcut("u", modifiers: [.command, .option])
+                Divider()
                 Button("Delete Selected Clip  (Delete)") {
                     if let id = model.studio.selectedClipID { try? model.studio.removeClip(id) }
                 }

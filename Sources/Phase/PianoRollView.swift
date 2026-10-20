@@ -28,6 +28,8 @@ private enum DragMode { case move, resize, create }
 
 struct PianoRoll: View {
     @EnvironmentObject var studio: Studio
+    @EnvironmentObject var live: LiveState
+    @EnvironmentObject var typing: MusicalTyping
     let clip: Clip
     let track: Track
 
@@ -134,12 +136,18 @@ struct PianoRoll: View {
     }
 
     private var keys: some View {
-        Canvas { ctx, size in
+        let held = live.heldPitches[track.id] ?? []
+        let color = Theme.track(track.colorIndex)
+        return Canvas { ctx, size in
             for p in bottomPitch...topPitch {
                 let y = CGFloat(topPitch - p) * rowH
                 let black = [1, 3, 6, 8, 10].contains(p % 12)
                 let r = CGRect(x: 0, y: y, width: size.width, height: rowH)
-                ctx.fill(Path(r), with: .color(black ? Theme.ink.opacity(0.82) : Theme.surface))
+                ctx.fill(Path(r), with: .color(held.contains(p) ? color : (black ? Theme.ink.opacity(0.82) : Theme.surface)))
+                if let k = typing.letter(for: p, drums: drums), rowH >= 9 {
+                    ctx.draw(Text(k).font(.system(size: min(9, rowH - 3), weight: .semibold)).foregroundColor(black ? Theme.onInk.opacity(0.7) : Theme.ink3),
+                             at: CGPoint(x: 8, y: y + rowH / 2), anchor: .leading)
+                }
                 ctx.fill(Path(CGRect(x: 0, y: y + rowH - 0.5, width: size.width, height: 0.5)), with: .color(Theme.line))
                 let label: String? = drums ? MusicTheory.drumDisplayNames[p] : (p % 12 == 0 ? MusicTheory.noteName(p) : nil)
                 if let label, rowH >= 9 {

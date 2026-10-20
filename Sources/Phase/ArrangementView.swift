@@ -64,12 +64,26 @@ struct ArrangementView: View {
 }
 
 struct ColumnHeader: View {
+    @EnvironmentObject var studio: Studio
+
     var body: some View {
         HStack(spacing: 0) {
             Text("N°").frame(width: 34, alignment: .leading)
             Text("track")
             Spacer()
-            Text("engine")
+            if studio.anyMutedOrSoloed {
+                Button { studio.unmuteAll() } label: {
+                    Text("Unmute all")
+                        .font(Theme.label(11)).foregroundStyle(Theme.ink)
+                        .padding(.horizontal, 9).frame(height: 20)
+                        .background(Capsule().fill(Theme.surface))
+                        .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Clear mute and solo on every track (⌥⌘U)")
+                .padding(.trailing, 10)
+            }
+            Text("output")
         }
         .font(Theme.label(10))
         .foregroundStyle(Theme.ink3)
@@ -170,7 +184,18 @@ struct TrackHeader: View {
                             .onTapGesture(count: 2) { name = track.name; editing = true; nameFocused = true }
                             .help("Double-click to rename")
                     }
-                    Text(track.patch.engine.rawValue).font(Theme.label(11)).foregroundStyle(Theme.ink2)
+                    if let route = track.midiOut {
+                        let connected = studio.midiDestinations.contains { $0.name == route.device }
+                        HStack(spacing: 3) {
+                            Image(systemName: "cable.connector").font(.system(size: 9, weight: .semibold))
+                            Text("ch \(route.channel)")
+                        }
+                        .font(Theme.label(11))
+                        .foregroundStyle(connected ? Theme.blue : Theme.red)
+                        .help(connected ? "MIDI out: \(route.device), channel \(route.channel)" : "\(route.device) is not connected")
+                    } else {
+                        Text(track.patch.engine.rawValue).font(Theme.label(11)).foregroundStyle(Theme.ink2)
+                    }
                 }
                 HStack(spacing: 8) {
                     RoundToggle(title: "M", on: track.mute) { studio.updateTrack(index) { $0.mute.toggle() } }
@@ -190,6 +215,15 @@ struct TrackHeader: View {
                         studio.updateTrack(index, coalesce: "pan-\(track.id)") { $0.pan = v }
                     }
                     .help(String(format: "Pan %.2f", track.pan))
+                    Menu { MIDIRouteMenu(index: index, track: track) } label: {
+                        Image(systemName: "cable.connector")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(track.midiOut != nil ? Color.white : Theme.ink2)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(track.midiOut != nil ? Theme.blue : Theme.inset))
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .help("MIDI output")
                 }
             }
         }
@@ -207,6 +241,7 @@ struct TrackHeader: View {
             Button("Duplicate Track") { _ = studio.duplicateTrack(index) }
             Button("Move Up") { studio.moveTrack(from: index, to: index - 1) }.disabled(index == 0)
             Button("Move Down") { studio.moveTrack(from: index, to: index + 1) }.disabled(index == studio.project.tracks.count - 1)
+            Menu("MIDI Output") { MIDIRouteMenu(index: index, track: track) }
             Menu("Color") {
                 ForEach(0..<8, id: \.self) { c in Button("Color \(c + 1)") { studio.updateTrack(index) { $0.colorIndex = c } } }
             }
@@ -220,6 +255,51 @@ struct TrackHeader: View {
         editing = false
         let n = name.trimmingCharacters(in: .whitespaces)
         if !n.isEmpty && n != track.name { studio.updateTrack(index) { $0.name = n } }
+    }
+}
+
+/// Menu items for choosing a track's MIDI output device, channel, and internal-synth layering.
+struct MIDIRouteMenu: View {
+    @EnvironmentObject var studio: Studio
+    let index: Int
+    let track: Track
+
+    var body: some View {
+        let route = track.midiOut
+        Button { studio.setMIDIOut(index, nil) } label: {
+            if route == nil { Label("Internal synth only", systemImage: "checkmark") } else { Text("Internal synth only") }
+        }
+        Section("Send notes to") {
+            if studio.midiDestinations.isEmpty { Text("No MIDI devices found") }
+            ForEach(studio.midiDestinations) { d in
+                Button {
+                    studio.setMIDIOut(index, MIDIRoute(device: d.name, channel: route?.channel ?? 1, playInternal: route?.playInternal ?? false))
+                } label: {
+                    if route?.device == d.name { Label(d.name, systemImage: "checkmark") } else { Text(d.name) }
+                }
+            }
+            if let r = route, !studio.midiDestinations.contains(where: { $0.name == r.device }) {
+                Label("\(r.device) (not connected)", systemImage: "checkmark")
+            }
+        }
+        if let r = route {
+            Menu("Channel \(r.channel)") {
+                ForEach(1...16, id: \.self) { ch in
+                    Button {
+                        var nr = r; nr.channel = ch
+                        studio.setMIDIOut(index, nr)
+                    } label: {
+                        if ch == r.channel { Label("Channel \(ch)", systemImage: "checkmark") } else { Text("Channel \(ch)") }
+                    }
+                }
+            }
+            Button {
+                var nr = r; nr.playInternal.toggle()
+                studio.setMIDIOut(index, nr)
+            } label: {
+                if r.playInternal { Label("Also play internal synth", systemImage: "checkmark") } else { Text("Also play internal synth") }
+            }
+        }
     }
 }
 

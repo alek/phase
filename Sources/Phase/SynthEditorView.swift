@@ -65,6 +65,13 @@ struct SynthPanel: View {
             }
             .padding(.horizontal, 14).frame(height: 46)
 
+            if let route = track.midiOut {
+                MIDIBanner(route: route, connected: studio.midiDestinations.contains { $0.name == route.device }) {
+                    studio.setMIDIOut(index, nil)
+                }
+                .padding(.horizontal, 14).padding(.bottom, 10)
+            }
+
             ScrollView(.vertical) {
                 FlowLayout(spacing: 10) {
                     ForEach(SynthCatalog.sections(for: patch.engine), id: \.self) { section in
@@ -206,63 +213,102 @@ struct ModMatrix: View {
     }
 }
 
-/// Playable on-screen keyboard (C2–B5) for auditioning the selected track.
+/// Playable on-screen keyboard. Follows the musical-typing octave, labels the computer keys,
+/// and lights up notes held from any live source (mouse, computer keyboard, MIDI in).
 struct Keyboard: View {
     @EnvironmentObject var studio: Studio
+    @EnvironmentObject var live: LiveState
+    @EnvironmentObject var typing: MusicalTyping
     let trackID: String
     let color: Color
     let drums: Bool
-    @State private var held: Int?
-    private let low = 36, high = 83
+    @State private var mouseHeld: Int?
+
+    private static let blackClasses: Set<Int> = [1, 3, 6, 8, 10]
 
     var body: some View {
-        GeometryReader { geo in
-            let whites = (low...high).filter { ![1, 3, 6, 8, 10].contains($0 % 12) }
-            let w = geo.size.width / CGFloat(whites.count)
-            Canvas { ctx, size in
-                for (i, p) in whites.enumerated() {
-                    let r = CGRect(x: CGFloat(i) * w, y: 0, width: w - 1, height: size.height)
-                    ctx.fill(Path(roundedRect: r, cornerRadius: 4, style: .continuous), with: .color(held == p ? color : Theme.surface))
-                    ctx.stroke(Path(roundedRect: r, cornerRadius: 4, style: .continuous), with: .color(Theme.line), lineWidth: 1)
-                    if p % 12 == 0 {
-                        ctx.draw(Text(drums ? (MusicTheory.drumDisplayNames[p] ?? "") : MusicTheory.noteName(p)).font(Theme.label(9)).foregroundColor(Theme.ink3),
-                                 at: CGPoint(x: r.midX, y: size.height - 8))
-                    }
+        let base = typing.base(drums: drums)
+        let low = max(0, base - 12), high = min(127, low + 47)
+        let held = live.heldPitches[trackID] ?? []
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Image(systemName: "keyboard").font(.system(size: 11))
+                    Text(drums ? (MusicTheory.drumDisplayNames[base] ?? MusicTheory.noteName(base)) : MusicTheory.noteName(base))
+                        .font(Theme.value(12))
+                    Text("vel \(Int(typing.velocity * 127))").font(Theme.value(11)).foregroundStyle(Theme.ink2)
                 }
-                for (i, p) in whites.enumerated() where [0, 2, 5, 7, 9].contains(p % 12) && p + 1 <= high {
-                    let r = CGRect(x: CGFloat(i + 1) * w - w * 0.3, y: 0, width: w * 0.6, height: size.height * 0.6)
-                    ctx.fill(Path(roundedRect: r, cornerRadius: 3, style: .continuous), with: .color(held == p + 1 ? color : Theme.ink.opacity(0.85)))
+                .foregroundStyle(Theme.ink)
+                Text("Z X octave, C V velocity").font(Theme.label(10)).foregroundStyle(Theme.ink3)
+                if !studio.midiInputs.isEmpty {
+                    HStack(spacing: 4) {
+                        Circle().fill(Theme.green).frame(width: 5, height: 5)
+                        Text(studio.midiInputs.joined(separator: ", ")).lineLimit(1)
+                    }
+                    .font(Theme.label(10)).foregroundStyle(Theme.ink2)
+                    .help("MIDI input plays the selected track")
                 }
             }
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { g in
-                    let p = pitch(at: g.location, whites: whites, w: w, h: geo.size.height)
-                    if p != held {
-                        if let h = held { studio.noteOff(track: trackID, pitch: h) }
-                        if let p { studio.noteOn(track: trackID, pitch: p, velocity: 0.4 + 0.6 * Double(g.location.y / geo.size.height)) }
-                        held = p
+            .frame(width: 150, alignment: .leading)
+
+            GeometryReader { geo in
+                let whites = (low...high).filter { !Keyboard.blackClasses.contains($0 % 12) }
+                let w = geo.size.width / CGFloat(whites.count)
+                Canvas { ctx, size in
+                    for (i, p) in whites.enumerated() {
+                        let r = CGRect(x: CGFloat(i) * w, y: 0, width: w - 2, height: size.height)
+                        let on = held.contains(p) || mouseHeld == p
+                        let path = Path(roundedRect: r, cornerRadius: 4, style: .continuous)
+                        ctx.fill(path, with: .color(on ? color : Theme.surface))
+                        ctx.stroke(path, with: .color(Theme.line), lineWidth: 1)
+                        if let k = typing.letter(for: p, drums: drums) {
+                            ctx.draw(Text(k).font(.system(size: 10, weight: .semibold)).foregroundColor(on ? .white : Theme.ink2),
+                                     at: CGPoint(x: r.midX, y: size.height - 9))
+                        } else if p % 12 == 0 {
+                            ctx.draw(Text(MusicTheory.noteName(p)).font(Theme.label(9)).foregroundColor(Theme.ink3),
+                                     at: CGPoint(x: r.midX, y: size.height - 9))
+                        }
+                    }
+                    for (i, p) in whites.enumerated() where p + 1 <= high && Keyboard.blackClasses.contains((p + 1) % 12) {
+                        let r = CGRect(x: CGFloat(i + 1) * w - w * 0.32 - 1, y: 0, width: w * 0.62, height: size.height * 0.6)
+                        let on = held.contains(p + 1) || mouseHeld == p + 1
+                        ctx.fill(Path(roundedRect: r, cornerRadius: 3, style: .continuous), with: .color(on ? color : Theme.ink.opacity(0.85)))
+                        if let k = typing.letter(for: p + 1, drums: drums) {
+                            ctx.draw(Text(k).font(.system(size: 9, weight: .semibold)).foregroundColor(on ? .white : Theme.onInk.opacity(0.8)),
+                                     at: CGPoint(x: r.midX, y: r.maxY - 8))
+                        }
                     }
                 }
-                .onEnded { _ in
-                    if let h = held { studio.noteOff(track: trackID, pitch: h) }
-                    held = nil
-                })
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        let p = pitch(at: g.location, whites: whites, w: w, h: geo.size.height, high: high)
+                        if p != mouseHeld {
+                            if let h = mouseHeld { studio.noteOff(track: trackID, pitch: h) }
+                            if let p { studio.noteOn(track: trackID, pitch: p, velocity: 0.4 + 0.6 * Double(g.location.y / geo.size.height)) }
+                            mouseHeld = p
+                        }
+                    }
+                    .onEnded { _ in
+                        if let h = mouseHeld { studio.noteOff(track: trackID, pitch: h) }
+                        mouseHeld = nil
+                    })
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 7)
         .background(Theme.body)
     }
 
-    private func pitch(at loc: CGPoint, whites: [Int], w: CGFloat, h: CGFloat) -> Int? {
+    private func pitch(at loc: CGPoint, whites: [Int], w: CGFloat, h: CGFloat, high: Int) -> Int? {
         guard loc.x >= 0, loc.y >= 0, loc.y <= h else { return nil }
         let i = Int(loc.x / w)
         guard whites.indices.contains(i) else { return nil }
+        let p = whites[i]
         if loc.y < h * 0.6 {
             let frac = loc.x / w - CGFloat(i)
-            let p = whites[i]
-            if frac > 0.7, [0, 2, 5, 7, 9].contains(p % 12) { return p + 1 }
-            if frac < 0.3, [2, 4, 7, 9, 11].contains(p % 12) { return p - 1 }
+            if frac > 0.68, p + 1 <= high, Keyboard.blackClasses.contains((p + 1) % 12) { return p + 1 }
+            if frac < 0.32, p > 0, Keyboard.blackClasses.contains((p - 1) % 12) { return p - 1 }
         }
-        return whites[i]
+        return p
     }
 }
 
@@ -292,5 +338,28 @@ struct FlowLayout: Layout {
             x += sz.width + spacing
             rowH = max(rowH, sz.height)
         }
+    }
+}
+
+struct MIDIBanner: View {
+    let route: MIDIRoute
+    let connected: Bool
+    let disconnect: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "cable.connector").font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(connected ? Theme.blue : Theme.red)
+            Text(connected
+                 ? "Notes go to \(route.device) on channel \(route.channel). \(route.playInternal ? "The internal synth plays too." : "The internal synth is silent.")"
+                 : "\(route.device) isn't connected, so the internal synth plays instead.")
+                .font(Theme.label(12)).foregroundStyle(Theme.ink)
+            Spacer()
+            Button("Use internal synth", action: disconnect)
+                .buttonStyle(.plain).font(Theme.label(12)).foregroundStyle(Theme.ink2)
+        }
+        .padding(.horizontal, 12).frame(height: 34)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.line, lineWidth: 1))
     }
 }

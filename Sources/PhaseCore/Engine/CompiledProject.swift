@@ -14,6 +14,9 @@ struct CompiledTrack {
     var gain: Double
     var pan: Double
     var events: [CompiledEvent]
+    var audible: Bool
+    var midi: MIDITarget?
+    var playInternal: Bool
 }
 
 /// An immutable, audio-thread-friendly snapshot of a project: clip notes flattened to
@@ -28,7 +31,8 @@ public struct CompiledProject {
     var masterEffects: [EffectSlot]
     var tracks: [CompiledTrack]
 
-    public init(_ p: Project) {
+    /// `midi` resolves track MIDI routes to live endpoints; without it (offline render) routes are ignored.
+    public init(_ p: Project, midi: MIDIHub? = nil) {
         tempo = max(p.tempo, 1)
         loopEnabled = p.loopEnabled && p.loopEnd > p.loopStart
         loopStart = p.loopStart
@@ -47,8 +51,13 @@ public struct CompiledProject {
             }
             events.sort { $0.beat < $1.beat }
             let audible = !t.mute && (!anySolo || t.solo)
+            var target: MIDITarget?
+            if let route = t.midiOut, let dest = midi?.resolve(route.device) {
+                target = MIDITarget(endpoint: dest.endpoint, isVirtual: dest.isVirtual, channel: UInt8(route.channel - 1))
+            }
             return CompiledTrack(id: t.id, patch: t.patch, effects: t.effects,
-                                 gain: audible ? dbToGain(t.volumeDb) : 0, pan: t.pan, events: events)
+                                 gain: audible ? dbToGain(t.volumeDb) : 0, pan: t.pan, events: events,
+                                 audible: audible, midi: target, playInternal: target == nil || (t.midiOut?.playInternal ?? true))
         }
     }
 
