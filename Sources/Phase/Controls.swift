@@ -22,18 +22,19 @@ func formatValue(_ v: Double, unit: String, integer: Bool = false) -> String {
     if integer { return "\(Int(v.rounded()))\(unit.isEmpty ? "" : " " + unit)" }
     switch unit {
     case "Hz":
-        return v >= 1000 ? String(format: "%.1fk", v / 1000) : String(format: v < 10 ? "%.2f" : "%.0f", v)
+        return v >= 1000 ? String(format: "%.1f kHz", v / 1000) : String(format: v < 10 ? "%.2f Hz" : "%.0f Hz", v)
     case "s":
-        return v < 1 ? String(format: "%.0fms", v * 1000) : String(format: "%.2fs", v)
-    case "ms": return String(format: "%.0fms", v)
-    case "dB": return String(format: "%+.1f", v)
-    case "ct", "st", "oct": return String(format: "%+.1f", v)
-    case "beats": return String(format: "%.3g b", v)
+        return v < 1 ? String(format: "%.0f ms", v * 1000) : String(format: "%.2f s", v)
+    case "ms": return String(format: "%.0f ms", v)
+    case "dB": return String(format: "%+.1f dB", v)
+    case "ct", "st", "oct": return String(format: "%+.1f %@", v, unit)
+    case "beats": return String(format: "%.3g beats", v)
     default: return abs(v) < 10 ? String(format: "%.2f", v) : String(format: "%.1f", v)
     }
 }
 
-/// Machined rotary knob. Drag vertically (hold ⌥ for fine control); double-click resets.
+/// Encoder: a solid colored disk with a white indicator, ringed by a thin value arc.
+/// Drag vertically (⌥ for fine control); double-click resets.
 struct Knob: View {
     let label: String
     let value: Double
@@ -41,43 +42,42 @@ struct Knob: View {
     var unit = ""
     var integer = false
     var defaultValue: Double?
-    var color = Theme.phosphor
-    var size: CGFloat = 34
+    var color = Theme.blue
+    var size: CGFloat = 32
     var showsLabel = true
     let onChange: (Double) -> Void
 
     @State private var dragStart: Double?
     @State private var hovering = false
 
-    private let sweep = 270.0
+    private let sweep = 280.0
 
     var body: some View {
         let n = mapping.norm(value)
         let bipolar = mapping.min < 0 && mapping.max > 0
         let zero = bipolar ? mapping.norm(0) : 0
-        VStack(spacing: 3) {
+        let active = dragStart != nil || hovering
+        VStack(spacing: 5) {
             ZStack {
-                Circle().fill(Theme.well)
-                Arc(from: 0, to: 1, sweep: sweep).stroke(Theme.line, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                Arc(from: 0, to: 1, sweep: sweep).stroke(Theme.inset, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 Arc(from: min(zero, n), to: max(zero, n), sweep: sweep)
-                    .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                Circle()
-                    .fill(LinearGradient(colors: [Color(hex: 0x3A434F), Color(hex: 0x262D36)], startPoint: .top, endPoint: .bottom))
-                    .padding(6)
-                    .shadow(color: .black.opacity(0.5), radius: 1.5, y: 1)
-                Capsule().fill(Theme.text)
-                    .frame(width: 2, height: size * 0.2)
-                    .offset(y: -size * 0.22)
+                    .stroke(Theme.ink, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                Circle().fill(color).padding(size * 0.17)
+                Capsule().fill(Color.white)
+                    .frame(width: 2.5, height: size * 0.2)
+                    .offset(y: -size * 0.19)
                     .rotationEffect(.degrees(-sweep / 2 + sweep * n))
             }
             .frame(width: size, height: size)
-            .contentShape(Rectangle())
+            .scaleEffect(dragStart != nil ? 1.06 : 1)
+            .animation(.snappy(duration: 0.15), value: dragStart != nil)
+            .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { g in
                         if dragStart == nil { dragStart = n }
                         let fine = NSEvent.modifierFlags.contains(.option) ? 0.2 : 1
-                        var v = mapping.value(dragStart! - g.translation.height / 160 * fine)
+                        var v = mapping.value(dragStart! - g.translation.height / 180 * fine)
                         if integer { v = v.rounded() }
                         onChange(v)
                     }
@@ -86,11 +86,11 @@ struct Knob: View {
             .simultaneousGesture(TapGesture(count: 2).onEnded { if let d = defaultValue { onChange(d) } })
             .onHover { hovering = $0 }
             if showsLabel {
-            Text(dragStart != nil || hovering ? formatValue(value, unit: unit, integer: integer) : label)
-                .font(dragStart != nil || hovering ? Theme.readout(9) : Theme.legend(10))
-                .foregroundStyle(dragStart != nil || hovering ? Theme.phosphor : Theme.dim)
-                .lineLimit(1)
-                .frame(width: max(size + 22, 56))
+                Text(active ? formatValue(value, unit: unit, integer: integer) : label.lowercased())
+                    .font(active ? Theme.value(10) : Theme.label(10))
+                    .foregroundStyle(active ? Theme.ink : Theme.ink2)
+                    .lineLimit(1)
+                    .frame(width: max(size + 24, 58))
             }
         }
         .help("\(label): \(formatValue(value, unit: unit, integer: integer))")
@@ -105,33 +105,69 @@ struct Arc: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
         let start = 90 + (360 - sweep) / 2
-        p.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: rect.width / 2 - 2,
+        p.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: rect.width / 2 - 1.5,
                  startAngle: .degrees(start + sweep * from), endAngle: .degrees(start + sweep * to), clockwise: false)
         return p
     }
 }
 
-/// A number you edit by dragging horizontally or vertically (e.g. tempo).
+/// Flat horizontal fader: thin inset track with an ink fill and a round thumb.
+struct BarFader: View {
+    let value: Double
+    let mapping: ValueMapping
+    var defaultValue: Double?
+    var bipolar = false
+    var color: Color = Theme.ink
+    var height: CGFloat = 16
+    let onChange: (Double) -> Void
+    @State private var dragging = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let n = mapping.norm(value)
+            let zero = bipolar ? mapping.norm(0) : 0
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.inset).frame(height: 4)
+                Capsule().fill(color)
+                    .frame(width: max(4, abs(n - zero) * w), height: 4)
+                    .offset(x: min(n, zero) * w)
+                Circle().fill(Theme.surface)
+                    .overlay(Circle().stroke(Theme.ink, lineWidth: 1.5))
+                    .frame(width: dragging ? 12 : 10, height: dragging ? 12 : 10)
+                    .offset(x: n * (w - 10))
+            }
+            .frame(height: geo.size.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { g in dragging = true; onChange(mapping.value(g.location.x / w)) }
+                .onEnded { _ in dragging = false })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { if let d = defaultValue { onChange(d) } })
+        }
+        .frame(height: height)
+    }
+}
+
+/// A number you edit by dragging (e.g. tempo).
 struct DragNumber: View {
     let value: Double
     let range: ClosedRange<Double>
     var step = 1.0
     var format = "%.0f"
-    var suffix = ""
+    var font = Theme.value(13)
     let onChange: (Double) -> Void
     @State private var start: Double?
 
     var body: some View {
-        Text(String(format: format, value) + suffix)
-            .font(Theme.readout(12))
-            .foregroundStyle(Theme.phosphor)
-            .padding(.horizontal, 6).padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.well))
+        Text(String(format: format, value))
+            .font(font)
+            .foregroundStyle(start != nil ? Theme.accent : Theme.ink)
             .gesture(DragGesture(minimumDistance: 1).onChanged { g in
                 if start == nil { start = value }
                 let delta = (g.translation.width - g.translation.height) / 4 * step
                 onChange(min(max((start! + delta / step).rounded() * step, range.lowerBound), range.upperBound))
             }.onEnded { _ in start = nil })
+            .onHover { inside in if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
             .help("Drag to change")
     }
 }
@@ -144,58 +180,77 @@ struct LevelMeter: View {
         GeometryReader { geo in
             let db = 20 * log10(max(Double(level), 1e-5))
             let n = max(0, min(1, (db + 54) / 54))
-            let color = db > -1 ? Theme.danger : (db > -9 ? Theme.phosphor : Theme.ok)
+            let color = db > -1 ? Theme.red : (db > -9 ? Theme.orange : Theme.green)
             ZStack(alignment: vertical ? .bottom : .leading) {
-                Rectangle().fill(Theme.well)
-                Rectangle().fill(color.opacity(0.9))
+                Capsule().fill(Theme.inset)
+                Capsule().fill(color)
                     .frame(width: vertical ? nil : geo.size.width * n, height: vertical ? geo.size.height * n : nil)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 1.5))
     }
 }
 
-/// Small latching button (mute, solo, loop…).
-struct LatchButton: View {
+/// Small round latching toggle (mute, solo).
+struct RoundToggle: View {
     let title: String
     let on: Bool
-    var onColor = Theme.phosphor
+    var onColor = Theme.ink
+    var onText = Theme.onInk
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(Theme.heading(11))
-                .frame(minWidth: 20, minHeight: 18)
-                .padding(.horizontal, 3)
-                .foregroundStyle(on ? Color.black.opacity(0.85) : Theme.dim)
-                .background(RoundedRectangle(cornerRadius: 3).fill(on ? onColor : Theme.well))
+                .font(.system(size: 10, weight: .bold))
+                .frame(width: 20, height: 20)
+                .foregroundStyle(on ? onText : Theme.ink2)
+                .background(Circle().fill(on ? onColor : Theme.inset))
         }
         .buttonStyle(.plain)
     }
 }
 
-/// Titled group on the synth panel.
-struct PanelSection<Content: View>: View {
+/// Capsule latch with a label (loop, on/off).
+struct PillToggle: View {
     let title: String
-    var accent: Color = Theme.faint
-    @ViewBuilder let content: Content
+    let on: Bool
+    var onColor = Theme.ink
+    var onText = Theme.onInk
+    let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 1).fill(accent).frame(width: 3, height: 11)
-                Text(title).font(Theme.heading(12)).foregroundStyle(Theme.text)
-            }
-            content
+        Button(action: action) {
+            Text(title)
+                .font(Theme.label(11))
+                .padding(.horizontal, 10).frame(height: 22)
+                .foregroundStyle(on ? onText : Theme.ink2)
+                .background(Capsule().fill(on ? onColor : Theme.inset))
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.raised))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.line, lineWidth: 0.5))
+        .buttonStyle(.plain)
     }
 }
 
-/// Compact dropdown styled for the panel.
+/// White card with a lowercase title and a function-color dot.
+struct PanelSection<Content: View>: View {
+    let title: String
+    var accent: Color = Theme.grey
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Circle().fill(accent).frame(width: 7, height: 7)
+                Text(title.lowercased()).font(Theme.title(12)).foregroundStyle(Theme.ink)
+            }
+            content
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line, lineWidth: 1))
+    }
+}
+
+/// Compact dropdown shown as a value with its label beneath, matching the encoders.
 struct PanelMenu: View {
     let label: String
     let value: String
@@ -203,19 +258,78 @@ struct PanelMenu: View {
     let onSelect: (String) -> Void
 
     var body: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 5) {
             Menu {
                 ForEach(options, id: \.self) { o in Button(o) { onSelect(o) } }
             } label: {
-                Text(value).font(Theme.legend(11)).foregroundStyle(Theme.phosphor).lineLimit(1)
+                Text(value).font(Theme.label(11)).foregroundStyle(Theme.ink).lineLimit(1)
                     .frame(maxWidth: .infinity)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.well))
-            .frame(width: 86)
-            Text(label).font(Theme.legend(10)).foregroundStyle(Theme.dim)
+            .frame(height: 32)
+            .padding(.horizontal, 4)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.inset))
+            Text(label.lowercased()).font(Theme.label(10)).foregroundStyle(Theme.ink2)
         }
+        .frame(width: 70)
+    }
+}
+
+/// Apple-style segmented control.
+struct Segmented<T: Hashable>: View {
+    let items: [T]
+    let selection: T
+    let title: (T) -> String
+    var help: (T) -> String = { _ in "" }
+    let onSelect: (T) -> Void
+    @Namespace private var ns
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(items, id: \.self) { item in
+                let on = item == selection
+                Button { onSelect(item) } label: {
+                    Text(title(item))
+                        .font(Theme.label(12))
+                        .foregroundStyle(on ? Theme.ink : Theme.ink2)
+                        .padding(.horizontal, 12).frame(height: 24)
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surface)
+                                    .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
+                                    .matchedGeometryEffect(id: "seg", in: ns)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(help(item))
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.inset))
+        .animation(.snappy(duration: 0.2), value: selection)
+    }
+}
+
+/// Circular icon button used in the transport.
+struct CircleButton: View {
+    let symbol: String
+    var size: CGFloat = 30
+    var filled = false
+    var fill: Color = Theme.ink
+    var glyph: Color = Theme.onInk
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.36, weight: .semibold))
+                .foregroundStyle(filled ? glyph : Theme.ink)
+                .frame(width: size, height: size)
+                .background(Circle().fill(filled ? fill : Theme.inset))
+        }
+        .buttonStyle(.plain)
     }
 }

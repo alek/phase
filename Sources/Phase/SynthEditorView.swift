@@ -8,8 +8,8 @@ struct SynthEditorView: View {
         if let i = studio.selectedTrackIndex {
             SynthPanel(index: i, track: studio.project.tracks[i])
         } else {
-            Text("Select a track to design its sound").font(Theme.heading(16)).foregroundStyle(Theme.dim)
-                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.well)
+            Text("Select a track to design its sound").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.ink2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.body)
         }
     }
 }
@@ -36,61 +36,55 @@ struct SynthPanel: View {
         let json = patch.jsonObject()
         let color = Theme.track(track.colorIndex)
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                HStack(spacing: 2) {
-                    ForEach(EngineKind.allCases, id: \.self) { e in
-                        Button {
-                            try? studio.setSynth(index, engine: e)
-                        } label: {
-                            Text(e.label)
-                                .font(Theme.heading(12))
-                                .foregroundStyle(patch.engine == e ? Color.black.opacity(0.85) : Theme.dim)
-                                .padding(.horizontal, 9).padding(.vertical, 4)
-                                .background(RoundedRectangle(cornerRadius: 4).fill(patch.engine == e ? color : Theme.well))
-                        }
-                        .buttonStyle(.plain)
-                        .help(e.summary)
-                    }
+            HStack(spacing: 14) {
+                Segmented(items: EngineKind.allCases, selection: patch.engine, title: { $0.rawValue }, help: { $0.summary }) { e in
+                    try? studio.setSynth(index, engine: e)
                 }
                 Menu {
                     let groups = Dictionary(grouping: Presets.all, by: \.category).sorted { $0.key < $1.key }
                     ForEach(groups, id: \.key) { cat, list in
                         Section(cat) {
                             ForEach(list, id: \.name) { pr in
-                                Button("\(pr.name)  ·  \(pr.patch.engine.label)") { try? studio.setSynth(index, preset: pr.name) }
+                                Button("\(pr.name) (\(pr.patch.engine.rawValue))") { try? studio.setSynth(index, preset: pr.name) }
                             }
                         }
                     }
                 } label: {
-                    Label("Presets", systemImage: "square.stack").font(Theme.heading(12))
+                    HStack(spacing: 6) {
+                        Text("Presets").font(Theme.label(12))
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                    }
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .background(Capsule().fill(Theme.surface))
+                    .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
                 }
-                .menuStyle(.borderlessButton).fixedSize()
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 Spacer()
-                Text(patch.engine.summary).font(.system(size: 11)).foregroundStyle(Theme.faint).lineLimit(1)
+                Text(patch.engine.summary).font(Theme.label(11)).foregroundStyle(Theme.ink3).lineLimit(1)
             }
-            .padding(.horizontal, 10).frame(height: 36)
+            .padding(.horizontal, 14).frame(height: 46)
 
             ScrollView(.vertical) {
-                FlowLayout(spacing: 8) {
+                FlowLayout(spacing: 10) {
                     ForEach(SynthCatalog.sections(for: patch.engine), id: \.self) { section in
                         let params = SynthCatalog.params.filter { $0.section == section && ($0.engine == nil || $0.engine == patch.engine) }
-                        let isEngine = params.first?.engine != nil
-                        PanelSection(title: section, accent: isEngine ? color : Theme.faint) {
+                        let sectionColor = Theme.sectionColor(section, isEngine: params.first?.engine != nil)
+                        PanelSection(title: section, accent: sectionColor) {
                             switch section {
-                            case "Harmonics": Drawbars(index: index, values: patch.additive.harmonics, color: color)
-                            case "Modulation": ModMatrix(index: index, patch: patch, color: color)
-                            default: ParamGrid(index: index, trackID: track.id, params: params, json: json, color: color)
+                            case "Harmonics": Drawbars(index: index, values: patch.additive.harmonics, color: sectionColor)
+                            case "Modulation": ModMatrix(index: index, patch: patch, color: sectionColor)
+                            default: ParamGrid(index: index, trackID: track.id, params: params, json: json, color: sectionColor)
                             }
                         }
                     }
                 }
-                .padding(10)
+                .padding(.horizontal, 14).padding(.bottom, 14)
             }
-            .background(Theme.well)
 
-            Rectangle().fill(Theme.line).frame(height: 1)
+            Hairline()
             Keyboard(trackID: track.id, color: color, drums: patch.engine == .drums)
-                .frame(height: 54)
+                .frame(height: 58)
         }
     }
 }
@@ -104,8 +98,8 @@ struct ParamGrid: View {
     let color: Color
 
     var body: some View {
-        let cols = Array(repeating: GridItem(.fixed(58), spacing: 4), count: min(4, max(params.count, 1)))
-        LazyVGrid(columns: cols, alignment: .leading, spacing: 8) {
+        let cols = Array(repeating: GridItem(.fixed(62), spacing: 6), count: min(4, max(params.count, 1)))
+        LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
             ForEach(params) { spec in control(spec) }
         }
     }
@@ -122,15 +116,15 @@ struct ParamGrid: View {
                 .help(spec.help.isEmpty ? spec.label : spec.help)
         case let .choice(options):
             PanelMenu(label: spec.label, value: lookup(spec.path, in: json) as? String ?? "", options: options) { set($0) }
-                .frame(width: 58)
-                .scaleEffect(0.9)
+                .frame(width: 62)
         case .toggle:
             let on = (lookup(spec.path, in: json) as? Bool) ?? false
-            VStack(spacing: 3) {
-                LatchButton(title: on ? "On" : "Off", on: on, onColor: color) { set(!on) }
-                Text(spec.label).font(Theme.legend(10)).foregroundStyle(Theme.dim)
+            VStack(spacing: 5) {
+                PillToggle(title: on ? "on" : "off", on: on, onColor: color, onText: .white) { set(!on) }
+                    .frame(height: 32)
+                Text(spec.label.lowercased()).font(Theme.label(10)).foregroundStyle(Theme.ink2)
             }
-            .frame(width: 58, height: 52)
+            .frame(width: 62)
             .help(spec.help)
         }
     }
@@ -143,14 +137,15 @@ struct Drawbars: View {
     let color: Color
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 3) {
+        HStack(alignment: .bottom, spacing: 5) {
             ForEach(0..<16, id: \.self) { i in
                 VStack(spacing: 2) {
                     GeometryReader { geo in
                         let v = i < values.count ? values[i] : 0
                         ZStack(alignment: .bottom) {
-                            RoundedRectangle(cornerRadius: 2).fill(Theme.well)
-                            RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.85)).frame(height: geo.size.height * v)
+                            Capsule().fill(Theme.inset)
+                            Capsule().fill(color).frame(height: max(geo.size.width, geo.size.height * v))
+                                .opacity(v > 0.001 ? 1 : 0)
                         }
                         .contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 0).onChanged { g in
@@ -158,8 +153,8 @@ struct Drawbars: View {
                             try? studio.setSynth(index, params: ["additive.harmonics.\(i)": max(0, min(1, v))], coalesce: "drawbar-\(index)")
                         })
                     }
-                    .frame(width: 13, height: 96)
-                    Text("\(i + 1)").font(Theme.legend(9)).foregroundStyle(Theme.dim)
+                    .frame(width: 12, height: 100)
+                    Text("\(i + 1)").font(Theme.value(9)).foregroundStyle(Theme.ink3)
                 }
             }
         }
@@ -174,24 +169,24 @@ struct ModMatrix: View {
     let color: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(0..<SynthPatch.modSlotCount, id: \.self) { i in
                 let slot = patch.mod[i]
                 let active = slot.source != .none && slot.destination != .none
                 HStack(spacing: 6) {
-                    Text("\(i + 1)").font(Theme.legend(10)).foregroundStyle(active ? color : Theme.faint).frame(width: 10)
+                    Text(String(format: "%02d", i + 1)).font(Theme.value(10)).foregroundStyle(active ? Theme.ink : Theme.ink3).frame(width: 18, alignment: .leading)
                     menu(slot.source.rawValue, ModSource.allCases.map(\.rawValue)) { v in
                         try? studio.setSynth(index, params: ["mod.\(i).source": v])
                     }
-                    Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(Theme.faint)
+                    Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.ink3)
                     menu(slot.destination.rawValue, ModDestination.allCases.map(\.rawValue)) { v in
                         try? studio.setSynth(index, params: ["mod.\(i).destination": v])
                     }
-                    Slider(value: Binding(get: { slot.amount }, set: { v in
+                    BarFader(value: slot.amount, mapping: ValueMapping(min: -1, max: 1, log: false), defaultValue: 0, bipolar: true, height: 12) { v in
                         try? studio.setSynth(index, params: ["mod.\(i).amount": v], coalesce: "mod-\(index)-\(i)")
-                    }), in: -1...1)
-                    .controlSize(.mini).frame(width: 90)
-                    Text(String(format: "%+.2f", slot.amount)).font(Theme.readout(9)).foregroundStyle(active ? Theme.phosphor : Theme.faint).frame(width: 36)
+                    }
+                    .frame(width: 100)
+                    Text(String(format: "%+.2f", slot.amount)).font(Theme.value(10)).foregroundStyle(active ? Theme.ink : Theme.ink3).frame(width: 38, alignment: .trailing)
                 }
             }
         }
@@ -201,12 +196,12 @@ struct ModMatrix: View {
         Menu {
             ForEach(options, id: \.self) { o in Button(o) { pick(o) } }
         } label: {
-            Text(value).font(Theme.legend(11)).foregroundStyle(value == "none" ? Theme.faint : Theme.text)
+            Text(value).font(Theme.label(11)).foregroundStyle(value == "none" ? Theme.ink3 : Theme.ink)
                 .frame(width: 104, alignment: .leading)
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden)
-        .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(RoundedRectangle(cornerRadius: 4).fill(Theme.well))
+        .padding(.horizontal, 8).frame(height: 24)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.inset))
         .fixedSize()
     }
 }
@@ -227,15 +222,16 @@ struct Keyboard: View {
             Canvas { ctx, size in
                 for (i, p) in whites.enumerated() {
                     let r = CGRect(x: CGFloat(i) * w, y: 0, width: w - 1, height: size.height)
-                    ctx.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(held == p ? color : Color(hex: 0xD9D4C8)))
+                    ctx.fill(Path(roundedRect: r, cornerRadius: 4, style: .continuous), with: .color(held == p ? color : Theme.surface))
+                    ctx.stroke(Path(roundedRect: r, cornerRadius: 4, style: .continuous), with: .color(Theme.line), lineWidth: 1)
                     if p % 12 == 0 {
-                        ctx.draw(Text(drums ? (MusicTheory.drumDisplayNames[p] ?? "") : MusicTheory.noteName(p)).font(Theme.legend(9)).foregroundColor(Color(hex: 0x555B63)),
+                        ctx.draw(Text(drums ? (MusicTheory.drumDisplayNames[p] ?? "") : MusicTheory.noteName(p)).font(Theme.label(9)).foregroundColor(Theme.ink3),
                                  at: CGPoint(x: r.midX, y: size.height - 8))
                     }
                 }
                 for (i, p) in whites.enumerated() where [0, 2, 5, 7, 9].contains(p % 12) && p + 1 <= high {
                     let r = CGRect(x: CGFloat(i + 1) * w - w * 0.3, y: 0, width: w * 0.6, height: size.height * 0.6)
-                    ctx.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(held == p + 1 ? color : Color(hex: 0x1A1E24)))
+                    ctx.fill(Path(roundedRect: r, cornerRadius: 3, style: .continuous), with: .color(held == p + 1 ? color : Theme.ink.opacity(0.85)))
                 }
             }
             .gesture(DragGesture(minimumDistance: 0)
@@ -252,8 +248,8 @@ struct Keyboard: View {
                     held = nil
                 })
         }
-        .padding(6)
-        .background(Theme.panel)
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(Theme.body)
     }
 
     private func pitch(at loc: CGPoint, whites: [Int], w: CGFloat, h: CGFloat) -> Int? {

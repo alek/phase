@@ -4,20 +4,19 @@ import SwiftUI
 
 struct AgentPanel: View {
     @EnvironmentObject var model: AppModel
-    @EnvironmentObject var studio: Studio
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 22) {
                     status
                     setupBlock(
                         title: "Claude Code",
-                        detail: "Run once in a terminal:",
-                        code: "claude mcp add --transport http phase \(model.endpoint)")
+                        detail: "Run once in a terminal, then start a new session.",
+                        code: "claude mcp add --transport http --scope user phase \(model.endpoint)")
                     setupBlock(
-                        title: "Claude Desktop and other stdio clients",
-                        detail: "Add to the client's MCP config. The bridge launches Phase if it isn't running.",
+                        title: "Claude Desktop and stdio clients",
+                        detail: "Add to the client's MCP config. The bridge opens Phase if it isn't running.",
                         code: """
                         {
                           "mcpServers": {
@@ -25,61 +24,86 @@ struct AgentPanel: View {
                           }
                         }
                         """)
-                    setupBlock(title: "Any Streamable HTTP client", detail: "Endpoint (localhost only):", code: model.endpoint)
-                    Text("Try asking: “Make a moody 90 bpm lo-fi loop with a Rhodes, a soft kick and a sub bass, then check the mix.”")
-                        .font(.system(size: 12)).foregroundStyle(Theme.dim)
-                        .fixedSize(horizontal: false, vertical: true)
+                    setupBlock(title: "Any Streamable HTTP client", detail: "Localhost only.", code: model.endpoint)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Try asking").font(Theme.title(12)).foregroundStyle(Theme.ink)
+                        Text("“Make a moody 90 bpm lo-fi loop with a Rhodes, a soft kick and a sub bass, then check the mix.”")
+                            .font(Theme.label(12)).foregroundStyle(Theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .padding(14)
+                .padding(18)
             }
-            .frame(width: 460)
-            Rectangle().fill(Theme.line).frame(width: 1)
+            .frame(width: 480)
+            Hairline(vertical: true)
             ActivityLog()
         }
-        .background(Theme.well)
+        .background(Theme.body)
     }
 
     private var status: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 10) {
             switch model.serverState {
             case .starting:
-                Circle().fill(Theme.dim).frame(width: 8, height: 8)
-                Text("Starting the MCP server…").font(Theme.heading(14)).foregroundStyle(Theme.text)
+                Circle().fill(Theme.grey).frame(width: 8, height: 8).padding(.top, 6)
+                Text("Starting the MCP server").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
             case .listening(let p):
-                Circle().fill(Theme.ok).frame(width: 8, height: 8)
-                Text("Listening on port \(String(p)) — \(model.dispatcher.toolsCount) tools available")
-                    .font(Theme.heading(14)).foregroundStyle(Theme.text)
+                Circle().fill(Theme.green).frame(width: 8, height: 8).padding(.top, 6)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Ready for agents").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
+                    Text("Port \(String(p)), \(model.dispatcher.toolsCount) tools").font(Theme.label(12)).foregroundStyle(Theme.ink2)
+                }
             case .failed(let msg):
-                Circle().fill(Theme.danger).frame(width: 8, height: 8)
-                VStack(alignment: .leading) {
-                    Text("The MCP server couldn't start").font(Theme.heading(14)).foregroundStyle(Theme.text)
-                    Text("\(msg). Another app may be using port \(model.server.port); set PHASE_MCP_PORT to use a different one.")
-                        .font(.system(size: 11)).foregroundStyle(Theme.dim)
+                Circle().fill(Theme.red).frame(width: 8, height: 8).padding(.top, 6)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("The MCP server couldn't start").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
+                    Text("\(msg). Another app may be using port \(String(model.server.port)); set PHASE_MCP_PORT to use a different one.")
+                        .font(Theme.label(12)).foregroundStyle(Theme.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 
     private func setupBlock(title: String, detail: String, code: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(Theme.heading(13)).foregroundStyle(Theme.text)
-            Text(detail).font(.system(size: 11)).foregroundStyle(Theme.dim)
-            HStack(alignment: .top) {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Theme.title(12)).foregroundStyle(Theme.ink)
+                Text(detail).font(Theme.label(11)).foregroundStyle(Theme.ink2)
+            }
+            HStack(alignment: .top, spacing: 10) {
                 Text(code)
-                    .font(Theme.readout(11))
-                    .foregroundStyle(Theme.phosphor)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.ink)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(code, forType: .string)
-                } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.borderless)
-                    .help("Copy")
+                CopyButton(text: code)
             }
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Theme.panel))
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.line, lineWidth: 1))
         }
+    }
+}
+
+struct CopyButton: View {
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+        } label: {
+            Text(copied ? "Copied" : "Copy")
+                .font(Theme.label(11))
+                .foregroundStyle(copied ? .white : Theme.ink)
+                .padding(.horizontal, 10).frame(height: 22)
+                .background(Capsule().fill(copied ? Theme.green : Theme.inset))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -95,34 +119,49 @@ struct ActivityLog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Agent activity").font(Theme.heading(13)).foregroundStyle(Theme.text)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Activity").font(Theme.title(13)).foregroundStyle(Theme.ink)
                 if let c = model.dispatcher.clientName {
-                    Text(c).font(Theme.legend(11)).foregroundStyle(Theme.dim)
+                    Text(c).font(Theme.label(11)).foregroundStyle(Theme.ink3)
                 }
                 Spacer()
+                Text("\(studio.activity.count) calls").font(Theme.value(11)).foregroundStyle(Theme.ink3)
             }
-            .padding(.horizontal, 12).frame(height: 32)
-            Rectangle().fill(Theme.line).frame(height: 0.5)
+            .padding(.horizontal, 18).frame(height: 46)
+            HStack(spacing: 0) {
+                Text("N°").frame(width: 44, alignment: .leading)
+                Text("time").frame(width: 70, alignment: .leading)
+                Text("tool").frame(width: 140, alignment: .leading)
+                Text("detail")
+                Spacer()
+            }
+            .font(Theme.label(10)).foregroundStyle(Theme.ink3)
+            .padding(.horizontal, 18).frame(height: 24)
+            .overlay(alignment: .bottom) { Hairline() }
             if studio.activity.isEmpty {
-                Text("Tool calls from connected agents will appear here.")
-                    .font(.system(size: 12)).foregroundStyle(Theme.faint).padding(14)
+                Text("Tool calls from connected agents appear here as they happen.")
+                    .font(Theme.label(12)).foregroundStyle(Theme.ink3).padding(18)
                 Spacer()
             } else {
                 ScrollViewReader { proxy in
-                    List(studio.activity) { e in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(Self.time.string(from: e.date)).font(Theme.readout(10)).foregroundStyle(Theme.faint)
-                            Text(e.tool).font(Theme.heading(12)).foregroundStyle(e.ok ? Theme.phosphor : Theme.danger)
-                                .frame(width: 130, alignment: .leading)
-                            Text(e.detail).font(.system(size: 11)).foregroundStyle(Theme.dim).lineLimit(2)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(studio.activity.enumerated()), id: \.element.id) { i, e in
+                                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                    Text(String(format: "%03d", i + 1)).font(Theme.value(11)).foregroundStyle(Theme.ink3).frame(width: 44, alignment: .leading)
+                                    Text(Self.time.string(from: e.date)).font(Theme.value(11)).foregroundStyle(Theme.ink2).frame(width: 70, alignment: .leading)
+                                    Text(e.tool).font(Theme.title(12)).foregroundStyle(e.ok ? Theme.ink : Theme.red).frame(width: 140, alignment: .leading)
+                                    Text(e.detail).font(Theme.label(11)).foregroundStyle(Theme.ink2).lineLimit(2)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 18).padding(.vertical, 9)
+                                .overlay(alignment: .bottom) { Hairline() }
+                                .id(e.id)
+                            }
                         }
-                        .id(e.id)
-                        .listRowBackground(Color.clear)
                     }
-                    .scrollContentBackground(.hidden)
                     .onChange(of: studio.activity.count) { _, _ in
-                        if let last = studio.activity.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                        if let last = studio.activity.last { withAnimation(.snappy) { proxy.scrollTo(last.id, anchor: .bottom) } }
                     }
                 }
             }

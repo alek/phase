@@ -15,11 +15,11 @@ struct PianoRollView: View {
                 .id(id)
         } else {
             VStack(spacing: 8) {
-                Text("Select a clip to edit its notes").font(Theme.heading(16)).foregroundStyle(Theme.text)
-                Text("Double-click an empty lane in the arrangement to create one.").font(.system(size: 12)).foregroundStyle(Theme.dim)
+                Text("No clip selected").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.ink)
+                Text("Select a clip, or double-click an empty lane to create one.").font(Theme.label(12)).foregroundStyle(Theme.ink2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.well)
+            .background(Theme.body)
         }
     }
 }
@@ -47,12 +47,11 @@ struct PianoRoll: View {
         let color = Theme.track(track.colorIndex)
         VStack(spacing: 0) {
             toolbar
-            Rectangle().fill(Theme.line).frame(height: 1)
+            Hairline()
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
                         keys
-                        Rectangle().fill(Theme.line).frame(width: 1)
                         ScrollView(.horizontal) {
                             ZStack(alignment: .topLeading) {
                                 gridCanvas(color: color)
@@ -79,40 +78,59 @@ struct PianoRoll: View {
                     proxy.scrollTo(min(max(center + 6, bottomPitch), topPitch), anchor: .center)
                 }
             }
-            .background(Theme.well)
+            .background(Theme.surface)
         }
     }
 
     private var toolbar: some View {
-        HStack(spacing: 14) {
-            Text(clip.name).font(Theme.heading(13)).foregroundStyle(Theme.text)
-            HStack(spacing: 4) {
-                Text("Length").font(Theme.legend(11)).foregroundStyle(Theme.dim)
-                DragNumber(value: clip.length, range: 1...512, step: 1, format: "%.0f", suffix: " beats") { v in
+        HStack(spacing: 18) {
+            Text(clip.name).font(Theme.title(13)).foregroundStyle(Theme.ink)
+            labeled("length") {
+                DragNumber(value: clip.length, range: 1...512, step: 1, format: "%.0f beats", font: Theme.value(12)) { v in
                     try? studio.updateClip(clip.id, coalesce: "len-\(clip.id)") { $0.length = v }
                 }
             }
-            Picker("Grid", selection: $grid) {
-                Text("1/4").tag(1.0); Text("1/8").tag(0.5); Text("1/16").tag(0.25); Text("1/32").tag(0.125)
-                Text("1/8T").tag(1.0 / 3); Text("1/16T").tag(1.0 / 6)
+            Segmented(items: [1.0, 0.5, 0.25, 0.125, 1.0 / 3, 1.0 / 6], selection: grid, title: { g in
+                switch g {
+                case 1.0: return "1/4"
+                case 0.5: return "1/8"
+                case 0.25: return "1/16"
+                case 0.125: return "1/32"
+                case 1.0 / 3: return "1/8t"
+                default: return "1/16t"
+                }
+            }) { grid = $0 }
+            labeled("velocity") {
+                BarFader(value: newVelocity, mapping: ValueMapping(min: 0.1, max: 1, log: false), height: 12) { newVelocity = $0 }
+                    .frame(width: 70)
             }
-            .pickerStyle(.menu).frame(width: 110).controlSize(.small)
-            HStack(spacing: 4) {
-                Text("Velocity").font(Theme.legend(11)).foregroundStyle(Theme.dim)
-                Slider(value: $newVelocity, in: 0.1...1).frame(width: 70).controlSize(.mini)
-            }
-            Button("Quantize") {
+            Button {
                 try? studio.editNotes(clip: clip.id) { list, _ in
                     for i in list.indices { list[i].start = (list[i].start / grid).rounded() * grid }
                 }
+            } label: {
+                Text("Quantize").font(Theme.label(12)).foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 12).frame(height: 24)
+                    .background(Capsule().fill(Theme.inset))
             }
-            .controlSize(.small)
+            .buttonStyle(.plain)
             Spacer()
-            Text("Click to add · drag to move · drag the end to resize · click a note to delete")
-                .font(.system(size: 11)).foregroundStyle(Theme.faint)
-            Slider(value: $ppb, in: 16...240).frame(width: 90).controlSize(.mini)
+            Text("Click to add, drag to move or resize, click a note to delete")
+                .font(Theme.label(11)).foregroundStyle(Theme.ink3)
+                .lineLimit(1)
+            BarFader(value: ppb, mapping: ValueMapping(min: 16, max: 240, log: true), defaultValue: 64, height: 12) { ppb = $0 }
+                .frame(width: 80)
+                .help("Zoom")
         }
-        .padding(.horizontal, 10).frame(height: 34)
+        .padding(.horizontal, 14).frame(height: 40)
+        .background(Theme.body)
+    }
+
+    private func labeled<C: View>(_ label: String, @ViewBuilder _ c: () -> C) -> some View {
+        HStack(spacing: 6) {
+            Text(label).font(Theme.label(11)).foregroundStyle(Theme.ink3)
+            c()
+        }
     }
 
     private var keys: some View {
@@ -121,16 +139,17 @@ struct PianoRoll: View {
                 let y = CGFloat(topPitch - p) * rowH
                 let black = [1, 3, 6, 8, 10].contains(p % 12)
                 let r = CGRect(x: 0, y: y, width: size.width, height: rowH)
-                ctx.fill(Path(r), with: .color(black ? Color(hex: 0x1A1E24) : Color(hex: 0xD9D4C8)))
-                ctx.stroke(Path(CGRect(x: 0, y: y + rowH, width: size.width, height: 0)), with: .color(.black.opacity(0.35)), lineWidth: 0.5)
+                ctx.fill(Path(r), with: .color(black ? Theme.ink.opacity(0.82) : Theme.surface))
+                ctx.fill(Path(CGRect(x: 0, y: y + rowH - 0.5, width: size.width, height: 0.5)), with: .color(Theme.line))
                 let label: String? = drums ? MusicTheory.drumDisplayNames[p] : (p % 12 == 0 ? MusicTheory.noteName(p) : nil)
                 if let label, rowH >= 9 {
-                    ctx.draw(Text(label).font(Theme.legend(min(10, rowH - 2))).foregroundColor(black ? Theme.dim : Color(hex: 0x3A3F47)),
+                    ctx.draw(Text(label).font(Theme.label(min(10, rowH - 2))).foregroundColor(black ? Theme.onInk : Theme.ink2),
                              at: CGPoint(x: size.width - 4, y: y + rowH / 2), anchor: .trailing)
                 }
             }
         }
         .frame(width: keyWidth, height: CGFloat(topPitch - bottomPitch + 1) * rowH)
+        .overlay(alignment: .trailing) { Hairline(vertical: true) }
         .gesture(SpatialTapGesture().onEnded { e in
             let pitch = topPitch - Int(e.location.y / rowH)
             studio.audition(track: track.id, notes: [(0, pitch, 0.8, 0.4)])
@@ -143,7 +162,7 @@ struct PianoRoll: View {
             for p in bottomPitch...topPitch {
                 let y = CGFloat(topPitch - p) * rowH
                 if [1, 3, 6, 8, 10].contains(p % 12) {
-                    ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: rowH)), with: .color(.black.opacity(0.22)))
+                    ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: rowH)), with: .color(Theme.inset.opacity(0.55)))
                 }
                 if p % 12 == 0 {
                     ctx.fill(Path(CGRect(x: 0, y: y + rowH - 0.5, width: size.width, height: 0.5)), with: .color(Theme.line))
@@ -155,20 +174,19 @@ struct PianoRoll: View {
                 let isBar = abs(t.truncatingRemainder(dividingBy: bpb)) < 1e-6
                 let isBeat = abs(t - t.rounded()) < 1e-6
                 if isBar || isBeat || grid * ppb >= 10 {
-                    ctx.fill(Path(CGRect(x: x, y: 0, width: isBar ? 1 : 0.5, height: size.height)),
-                             with: .color(isBar ? Theme.faint : (isBeat ? Theme.line : Theme.line.opacity(0.4))))
+                    ctx.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
+                             with: .color(isBar ? Theme.ink3.opacity(0.6) : (isBeat ? Theme.line : Theme.line.opacity(0.45))))
                 }
                 t += grid
             }
             for n in clip.notes {
                 let r = CGRect(x: n.start * ppb + 0.5, y: CGFloat(topPitch - n.pitch) * rowH + 1,
                                width: max(n.duration * ppb - 1, 3), height: rowH - 2)
-                let path = Path(roundedRect: r, cornerRadius: 2.5)
-                ctx.fill(path, with: .color(color.opacity(0.35 + 0.65 * n.velocity)))
-                ctx.stroke(path, with: .color(.black.opacity(0.45)), lineWidth: 0.75)
+                let path = Path(roundedRect: r, cornerRadius: 3, style: .continuous)
+                ctx.fill(path, with: .color(color.opacity(0.4 + 0.6 * n.velocity)))
             }
             if clip.length * ppb < size.width {
-                ctx.fill(Path(CGRect(x: clip.length * ppb, y: 0, width: size.width, height: size.height)), with: .color(.black.opacity(0.35)))
+                ctx.fill(Path(CGRect(x: clip.length * ppb, y: 0, width: size.width, height: size.height)), with: .color(Theme.body.opacity(0.7)))
             }
         }
     }
@@ -251,7 +269,7 @@ struct ClipPlayhead: View {
     var body: some View {
         let local = live.beat - clipStart
         if local >= 0 && local <= clipLength {
-            Rectangle().fill(Theme.phosphor).frame(width: 1.5, height: height)
+            Rectangle().fill(Theme.accent).frame(width: 1.5, height: height)
                 .offset(x: local * ppb)
                 .allowsHitTesting(false)
         }

@@ -8,51 +8,61 @@ struct EffectsView: View {
         HStack(alignment: .top, spacing: 0) {
             if let i = studio.selectedTrackIndex {
                 let t = studio.project.tracks[i]
-                EffectChain(title: "\(t.name) inserts", target: i, slots: t.effects, color: Theme.track(t.colorIndex))
+                EffectChain(title: t.name, subtitle: "track inserts", target: i, slots: t.effects)
             } else {
-                Text("Select a track").foregroundStyle(Theme.dim).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("Select a track").font(Theme.label(12)).foregroundStyle(Theme.ink2).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Rectangle().fill(Theme.line).frame(width: 1)
-            EffectChain(title: "Master bus", target: nil, slots: studio.project.masterEffects, color: Theme.phosphor)
-                .frame(width: 380)
+            Hairline(vertical: true)
+            EffectChain(title: "Master", subtitle: "bus", target: nil, slots: studio.project.masterEffects)
+                .frame(width: 400)
         }
-        .background(Theme.well)
+        .background(Theme.body)
     }
 }
 
 struct EffectChain: View {
     @EnvironmentObject var studio: Studio
     let title: String
+    let subtitle: String
     let target: Int?
     let slots: [EffectSlot]
-    let color: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(title).font(Theme.heading(13)).foregroundStyle(Theme.text)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(Theme.title(13)).foregroundStyle(Theme.ink)
+                Text(subtitle).font(Theme.label(11)).foregroundStyle(Theme.ink3)
                 Spacer()
                 Menu {
                     ForEach(EffectKind.allCases, id: \.self) { k in
-                        Button("\(k.rawValue.capitalized) — \(EffectCatalog.summary(k))") { _ = try? studio.addEffect(track: target, kind: k) }
+                        Button("\(k.rawValue.capitalized): \(EffectCatalog.summary(k))") { _ = try? studio.addEffect(track: target, kind: k) }
                     }
                 } label: {
-                    Label("Add effect", systemImage: "plus").font(Theme.heading(12))
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus").font(.system(size: 9, weight: .bold))
+                        Text("Add effect").font(Theme.label(12))
+                    }
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .background(Capsule().fill(Theme.surface))
+                    .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
                 }
-                .menuStyle(.borderlessButton).fixedSize()
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
-            .padding(.horizontal, 10).frame(height: 34)
+            .padding(.horizontal, 14).frame(height: 46)
             ScrollView(.vertical) {
                 if slots.isEmpty {
-                    Text("No effects. Signal passes straight through.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.faint).padding(20)
+                    Text("No effects. The signal passes straight through.")
+                        .font(Theme.label(12)).foregroundStyle(Theme.ink3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.top, 6)
                 }
-                FlowLayout(spacing: 8) {
+                FlowLayout(spacing: 10) {
                     ForEach(Array(slots.enumerated()), id: \.element.id) { i, slot in
-                        EffectCard(target: target, index: i, count: slots.count, slot: slot, color: color)
+                        EffectCard(target: target, index: i, count: slots.count, slot: slot, color: effectColor(slot.kind))
                     }
                 }
-                .padding(10)
+                .padding(.horizontal, 14).padding(.bottom, 14)
             }
         }
     }
@@ -67,38 +77,49 @@ struct EffectCard: View {
     let color: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                LatchButton(title: slot.enabled ? "On" : "Off", on: slot.enabled, onColor: color) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(String(format: "%02d", index + 1)).font(Theme.value(11)).foregroundStyle(Theme.ink3)
+                Circle().fill(slot.enabled ? color : Theme.grey).frame(width: 7, height: 7)
+                Text(slot.kind.rawValue).font(Theme.title(12)).foregroundStyle(slot.enabled ? Theme.ink : Theme.ink3)
+                PillToggle(title: slot.enabled ? "on" : "bypassed", on: slot.enabled, onColor: Theme.ink) {
                     try? studio.updateEffect(track: target, index: index, enabled: !slot.enabled)
                 }
-                Text(slot.kind.rawValue.capitalized).font(Theme.heading(13)).foregroundStyle(slot.enabled ? Theme.text : Theme.dim)
                 Spacer(minLength: 8)
                 iconButton("chevron.left", disabled: index == 0) { studio.moveEffect(track: target, index: index, by: -1) }
                 iconButton("chevron.right", disabled: index == count - 1) { studio.moveEffect(track: target, index: index, by: 1) }
                 iconButton("xmark", disabled: false) { studio.removeEffect(track: target, index: index) }
             }
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 ForEach(EffectCatalog.specs(slot.kind), id: \.name) { spec in
                     Knob(label: spec.label, value: slot.value(spec.name), mapping: ValueMapping(min: spec.min, max: spec.max, log: spec.log),
-                         unit: spec.unit, defaultValue: spec.defaultValue, color: slot.enabled ? color : Theme.faint) { v in
+                         unit: spec.unit, defaultValue: spec.defaultValue, color: slot.enabled ? color : Theme.grey) { v in
                         try? studio.updateEffect(track: target, index: index, params: [spec.name: v], coalesce: "\(slot.id)-\(spec.name)")
                     }
                     .help(spec.help.isEmpty ? spec.label : spec.help)
                 }
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.raised))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.line, lineWidth: 0.5))
-        .opacity(slot.enabled ? 1 : 0.7)
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line, lineWidth: 1))
     }
 
     private func iconButton(_ symbol: String, disabled: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(disabled ? Theme.faint : Theme.dim)
-                .frame(width: 18, height: 18)
+            Image(systemName: symbol).font(.system(size: 9, weight: .bold)).foregroundStyle(disabled ? Theme.ink3.opacity(0.5) : Theme.ink2)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Theme.inset))
         }
         .buttonStyle(.plain).disabled(disabled)
+    }
+}
+
+/// Encoder color by effect family: space blue, tone green, dynamics and dirt orange.
+func effectColor(_ k: EffectKind) -> Color {
+    switch k {
+    case .chorus, .phaser, .delay, .reverb: return Theme.blue
+    case .eq, .autofilter: return Theme.green
+    case .drive, .bitcrush, .compressor: return Theme.orange
     }
 }

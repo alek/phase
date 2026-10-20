@@ -120,6 +120,15 @@ final class AppModel: ObservableObject {
 struct PhaseApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = AppModel()
+    @AppStorage("appearance") private var appearance = ProcessInfo.processInfo.environment["PHASE_APPEARANCE"] ?? "system"
+
+    private var scheme: ColorScheme? {
+        switch appearance {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
 
     var body: some Scene {
         WindowGroup("Phase") {
@@ -128,7 +137,7 @@ struct PhaseApp: App {
                 .environmentObject(model.studio)
                 .environmentObject(model.studio.live)
                 .frame(minWidth: 1100, minHeight: 720)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(scheme)
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
@@ -145,6 +154,13 @@ struct PhaseApp: App {
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.studio.undo() }.keyboardShortcut("z")
                 Button("Redo") { model.studio.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .toolbar) {
+                Picker("Appearance", selection: $appearance) {
+                    Text("System").tag("system")
+                    Text("Light").tag("light")
+                    Text("Dark").tag("dark")
+                }
             }
             CommandMenu("Transport") {
                 Button("Play / Stop  (Space)") { model.studio.togglePlay() }

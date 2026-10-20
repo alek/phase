@@ -8,16 +8,16 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             TransportBar()
-            Rectangle().fill(Theme.line).frame(height: 1)
+            Hairline()
             VSplitView {
                 ArrangementView()
                     .frame(minHeight: 200, idealHeight: 320)
                 EditorPane()
-                    .frame(minHeight: 280, idealHeight: 420)
+                    .frame(minHeight: 280, idealHeight: 430)
             }
         }
-        .background(Theme.panel)
-        .tint(Color(hex: 0xB9B2A3))
+        .background(Theme.body)
+        .tint(Theme.ink)
         .ignoresSafeArea(.container, edges: .top)
     }
 }
@@ -28,29 +28,21 @@ struct EditorPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 2) {
-                ForEach(EditorTab.allCases, id: \.self) { tab in
-                    Button { model.editorTab = tab } label: {
-                        Text(tab.rawValue)
-                            .font(Theme.heading(13))
-                            .foregroundStyle(model.editorTab == tab ? Theme.text : Theme.dim)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(alignment: .bottom) {
-                                if model.editorTab == tab { Rectangle().fill(Theme.phosphor).frame(height: 2) }
-                            }
-                    }
-                    .buttonStyle(.plain)
+            HStack(spacing: 12) {
+                Segmented(items: EditorTab.allCases, selection: model.editorTab, title: { $0.rawValue.lowercased() }) {
+                    model.editorTab = $0
                 }
                 Spacer()
-                if let t = studio.selectedTrack {
+                if let t = studio.selectedTrack, let i = studio.selectedTrackIndex {
+                    Text(String(format: "%02d", i + 1)).font(Theme.value(12)).foregroundStyle(Theme.ink3)
                     Circle().fill(Theme.track(t.colorIndex)).frame(width: 8, height: 8)
-                    Text(t.name).font(Theme.heading(13)).foregroundStyle(Theme.text)
-                    Text(t.patch.engine.label).font(Theme.legend(11)).foregroundStyle(Theme.dim)
+                    Text(t.name).font(Theme.title(13)).foregroundStyle(Theme.ink)
+                    Text(t.patch.engine.rawValue).font(Theme.label(12)).foregroundStyle(Theme.ink2)
                 }
             }
-            .padding(.horizontal, 10)
-            .background(Theme.panel)
-            Rectangle().fill(Theme.line).frame(height: 1)
+            .padding(.horizontal, 14).frame(height: 44)
+            .background(Theme.body)
+            Hairline()
             Group {
                 switch model.editorTab {
                 case .notes: PianoRollView()
@@ -61,7 +53,7 @@ struct EditorPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.panel)
+        .background(Theme.body)
     }
 }
 
