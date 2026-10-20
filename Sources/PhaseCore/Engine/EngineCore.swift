@@ -1,0 +1,311 @@
+import Foundation
+import os
+
+public enum EngineCommand {
+    case load(CompiledProject)
+    case play
+    case stop
+    case seek(Double)
+    case noteOn(track: String, pitch: Int, velocity: Double)
+    case noteOff(track: String, pitch: Int)
+    /// Schedules notes relative to now (seconds), independent of the transport.
+    case audition(track: String, notes: [(offset: Double, pitch: Int, velocity: Double, duration: Double)])
+    case panic
+}
+
+public struct EngineStatus {
+    public var playing = false
+    public var beat = 0.0
+    public var masterPeak: Float = 0
+    public var trackIDs: [String] = []
+    public var trackPeaks: [Float] = []
+    /// Most recent master output samples (mono), oldest first, for an oscilloscope.
+    public var scope: [Float] = Array(repeating: 0, count: EngineCore.scopeSize)
+}
+
+public struct MixAnalysis: Sendable {
+    public struct TrackStats: Sendable { public let id: String; public let peakDb: Double; public let rmsDb: Double }
+    public var seconds = 0.0
+    public var peakDb = -180.0
+    public var rmsDb = -180.0
+    public var clippedSamples = 0
+    public var maxLimiterReductionDb = 0.0
+    public var lowRmsDb = -180.0
+    public var midRmsDb = -180.0
+    public var highRmsDb = -180.0
+    public var tracks: [TrackStats] = []
+}
+
+/// The real-time engine. All methods except `send` and `status` must be called from the
+/// render thread (or a single offline thread).
+public final class EngineCore {
+    public let sampleRate: Double
+    private var project: CompiledProject?
+    private var tracks: [TrackProcessor] = []
+    private var trackMap: [String: TrackProcessor] = [:]
+    private var masterFX: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
+    private var playing = false
+    private var beat = 0.0
+    private var tempo = 120.0
+    private var masterGain = 1.0
+    private var limiterGain = 1.0
+    private var limiterRelease: Double
+    private var auditions: [(track: String, startIn: Int, pitch: Int, velocity: Double, durSamples: Int, tag: Int)] = []
+
+    private let commands = OSAllocatedUnfairLock<[EngineCommand]>(initialState: [])
+    private let statusLock = OSAllocatedUnfairLock<EngineStatus>(initialState: EngineStatus())
+
+    private let busL = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
+    private let busR = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
+    private var masterPeak: Float = 0
+    public static let scopeSize = 512
+    private let scopeRing = UnsafeMutablePointer<Float>.allocate(capacity: EngineCore.scopeSize)
+    private var scopeW = 0
+
+    // Analysis (offline)
+    var analyzing = false
+    private var anSumSq = 0.0, anPeak = 0.0, anCount = 0, anClipped = 0, anMaxGR = 0.0
+    private var anBands = [Biquad](repeating: Biquad(), count: 3)
+    private var anBandSq = [0.0, 0.0, 0.0]
+
+    public init(sampleRate: Double) {
+        self.sampleRate = sampleRate
+        limiterRelease = exp(-1 / (0.08 * sampleRate))
+        auditions.reserveCapacity(256)
+        anBands[0].set(.lowpass, freq: 250, q: 0.7, sr: sampleRate)
+        anBands[1].set(.bandpass, freq: 1000, q: 0.5, sr: sampleRate)
+        anBands[2].set(.highpass, freq: 4000, q: 0.7, sr: sampleRate)
+        scopeRing.initialize(repeating: 0, count: EngineCore.scopeSize)
+    }
+
+    deinit { busL.deallocate(); busR.deallocate(); scopeRing.deallocate() }
+
+    // MARK: Thread-safe interface
+
+    public func send(_ c: EngineCommand) {
+        commands.withLock { $0.append(c) }
+    }
+
+    public var status: EngineStatus { statusLock.withLock { $0 } }
+
+    // MARK: Command handling
+
+    private func drain() {
+        guard let cmds = commands.withLockIfAvailable({ q -> [EngineCommand] in
+            let out = q
+            q.removeAll(keepingCapacity: true)
+            return out
+        }), !cmds.isEmpty else { return }
+        for c in cmds { handle(c) }
+    }
+
+    func handle(_ c: EngineCommand) {
+        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo)
+        switch c {
+        case .load(let p):
+            apply(p)
+        case .play:
+            if !playing {
+                playing = true
+                for t in tracks { t.seek(beat) }
+            }
+        case .stop:
+            playing = false
+            for t in tracks { t.allNotesOff() }
+        case .seek(let b):
+            beat = max(0, b)
+            for t in tracks { t.releasePending(); t.seek(beat) }
+        case let .noteOn(id, pitch, vel):
+            trackMap[id]?.noteOn(pitch: pitch, velocity: vel, ctx: ctx)
+        case let .noteOff(id, pitch):
+            trackMap[id]?.noteOff(pitch: pitch)
+        case let .audition(id, notes):
+            for n in notes {
+                auditions.append((id, Int(n.offset * sampleRate), n.pitch, n.velocity, Int(n.duration * sampleRate), 0))
+            }
+        case .panic:
+            auditions.removeAll()
+            for t in tracks { t.allNotesOff(); for v in t.voices { v.kill() } }
+        }
+    }
+
+    private func apply(_ p: CompiledProject) {
+        project = p
+        tempo = p.tempo
+        masterGain = p.masterGain
+        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo)
+        var next: [TrackProcessor] = []
+        var map: [String: TrackProcessor] = [:]
+        for t in p.tracks {
+            let proc = trackMap[t.id] ?? TrackProcessor(id: t.id, patch: t.patch)
+            proc.load(t, ctx: ctx, beat: beat)
+            next.append(proc)
+            map[t.id] = proc
+        }
+        tracks = next
+        trackMap = map
+        var fx: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
+        for slot in p.masterEffects {
+            let proc = masterFX.first(where: { $0.id == slot.id && $0.kind == slot.kind })?.proc ?? makeEffect(slot.kind, sr: sampleRate)
+            proc.update(slot, ctx: ctx)
+            fx.append((slot.id, slot.kind, slot.enabled, proc))
+        }
+        masterFX = fx
+        let ids = tracks.map(\.id)
+        statusLock.withLock {
+            $0.trackIDs = ids
+            $0.trackPeaks = Array(repeating: 0, count: ids.count)
+        }
+    }
+
+    // MARK: Rendering
+
+    public func render(frames: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>) {
+        drain()
+        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo)
+        let beatsPerSample = tempo / 60 / sampleRate
+        var offset = 0
+        while offset < frames {
+            let n = min(kBlock, frames - offset)
+            if playing { advanceSequencer(n, beatsPerSample: beatsPerSample, ctx: ctx) }
+            processAuditions(n, ctx: ctx)
+
+            for i in 0..<n { busL[i] = 0; busR[i] = 0 }
+            for t in tracks {
+                t.render(n, ctx: ctx)
+                let g0 = t.gain, g1 = t.targetGain
+                t.gain = g1
+                let panL = min(1, 1 - t.pan), panR = min(1, 1 + t.pan)
+                var pk: Float = 0
+                for i in 0..<n {
+                    let g = g0 + (g1 - g0) * Double(i + 1) / Double(n)
+                    let l = t.mixL[i] * Float(g * panL), r = t.mixR[i] * Float(g * panR)
+                    busL[i] += l; busR[i] += r
+                    pk = max(pk, max(abs(l), abs(r)))
+                    if analyzing { t.sumSquares += Double(l * l + r * r) * 0.5 }
+                }
+                t.peak = max(t.peak * 0.995, pk)
+                if analyzing { t.sampleCount += n; t.analysisPeak = max(t.analysisPeak, pk) }
+            }
+            for fx in masterFX where fx.enabled { fx.proc.process(busL, busR, n) }
+
+            let mg = Float(masterGain)
+            var pk: Float = 0
+            for i in 0..<n {
+                var l = busL[i] * mg, r = busR[i] * mg
+                if analyzing {
+                    let mono = Double(l + r) * 0.5
+                    for b in 0..<3 { let y = anBands[b].process(mono); anBandSq[b] += y * y }
+                    if abs(l) > 1 || abs(r) > 1 { anClipped += 1 }
+                }
+                // Safety limiter: instant attack, smooth release, ceiling -0.3 dBFS.
+                let a = Double(max(abs(l), abs(r)))
+                let ceiling = 0.966
+                let want = a > ceiling ? ceiling / a : 1
+                limiterGain = want < limiterGain ? want : want + (limiterGain - want) * limiterRelease
+                l = max(-1, min(1, l * Float(limiterGain)))
+                r = max(-1, min(1, r * Float(limiterGain)))
+                left[offset + i] = l
+                right[offset + i] = r
+                pk = max(pk, max(abs(l), abs(r)))
+                scopeRing[scopeW] = (l + r) * 0.5
+                scopeW = (scopeW + 1) % EngineCore.scopeSize
+                if analyzing {
+                    anSumSq += Double(l * l + r * r) * 0.5
+                    anPeak = max(anPeak, Double(max(abs(l), abs(r))))
+                    anMaxGR = max(anMaxGR, -gainToDb(limiterGain))
+                }
+            }
+            if analyzing { anCount += n }
+            masterPeak = max(masterPeak * 0.995, pk)
+            offset += n
+        }
+        publishStatus()
+    }
+
+    private func advanceSequencer(_ n: Int, beatsPerSample: Double, ctx: RenderContext) {
+        guard let p = project else { return }
+        let span = Double(n) * beatsPerSample
+        var end = beat + span
+        if p.loopEnabled && beat < p.loopEnd && end >= p.loopEnd {
+            for t in tracks { t.schedule(from: beat, to: p.loopEnd, ctx: ctx) }
+            for t in tracks { t.releasePending() }
+            end = p.loopStart + (end - p.loopEnd)
+            for t in tracks { t.seek(p.loopStart); t.schedule(from: p.loopStart, to: end, ctx: ctx) }
+        } else {
+            for t in tracks { t.schedule(from: beat, to: end, ctx: ctx) }
+        }
+        beat = end
+        if !p.loopEnabled && beat > max(p.songEnd, 1) + 0.001 && tracks.allSatisfy({ $0.pendingOffs.isEmpty }) {
+            playing = false
+        }
+    }
+
+    private func processAuditions(_ n: Int, ctx: RenderContext) {
+        guard !auditions.isEmpty else { return }
+        var i = 0
+        while i < auditions.count {
+            var a = auditions[i]
+            if a.tag == 0 && a.startIn < n {
+                a.tag = trackMap[a.track]?.noteOn(pitch: a.pitch, velocity: a.velocity, ctx: ctx) ?? -1
+                a.durSamples += a.startIn
+            }
+            if a.tag != 0 {
+                a.durSamples -= n
+                if a.durSamples <= 0 {
+                    if a.tag > 0 { trackMap[a.track]?.noteOff(tag: a.tag) }
+                    auditions.remove(at: i)
+                    continue
+                }
+            } else {
+                a.startIn -= n
+            }
+            auditions[i] = a
+            i += 1
+        }
+    }
+
+    private func publishStatus() {
+        let playing = self.playing, beat = self.beat, mp = masterPeak
+        statusLock.withLockIfAvailable { s in
+            s.playing = playing
+            s.beat = beat
+            s.masterPeak = mp
+            let size = EngineCore.scopeSize
+            for i in 0..<size { s.scope[i] = scopeRing[(scopeW + i) % size] }
+            if s.trackPeaks.count == tracks.count {
+                for i in 0..<tracks.count { s.trackPeaks[i] = tracks[i].peak }
+            }
+        }
+    }
+
+    // MARK: Offline helpers
+
+    func resetAnalysis() {
+        analyzing = true
+        anSumSq = 0; anPeak = 0; anCount = 0; anClipped = 0; anMaxGR = 0
+        anBandSq = [0, 0, 0]
+        for t in tracks { t.sumSquares = 0; t.sampleCount = 0; t.analysisPeak = 0 }
+    }
+
+    func analysisResult() -> MixAnalysis {
+        var a = MixAnalysis()
+        let c = Double(max(anCount, 1))
+        a.seconds = Double(anCount) / sampleRate
+        a.peakDb = gainToDb(anPeak)
+        a.rmsDb = gainToDb(sqrt(anSumSq / c))
+        a.clippedSamples = anClipped
+        a.maxLimiterReductionDb = anMaxGR
+        a.lowRmsDb = gainToDb(sqrt(anBandSq[0] / c))
+        a.midRmsDb = gainToDb(sqrt(anBandSq[1] / c))
+        a.highRmsDb = gainToDb(sqrt(anBandSq[2] / c))
+        a.tracks = tracks.map {
+            MixAnalysis.TrackStats(id: $0.id, peakDb: gainToDb(Double($0.analysisPeak)),
+                                   rmsDb: gainToDb(sqrt($0.sumSquares / Double(max($0.sampleCount, 1)))))
+        }
+        return a
+    }
+
+    var isPlaying: Bool { playing }
+    var currentBeat: Double { beat }
+}

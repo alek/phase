@@ -1,0 +1,178 @@
+import Foundation
+
+/// Audio-thread state for one track: voice allocation, sequencer cursor, insert effects.
+final class TrackProcessor {
+    static let maxVoices = 16
+
+    let id: String
+    var patch: SynthPatch
+    var events: [CompiledEvent] = []
+    var cursor = 0
+    var pendingOffs: [(end: Double, tag: Int)] = []
+    var voices: [Voice] = (0..<TrackProcessor.maxVoices).map { _ in Voice() }
+    var effects: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
+    var targetGain = 0.0, gain = 0.0
+    var pan = 0.0
+    var tagCounter = 0
+    var order: UInt64 = 0
+    /// Held notes in mono/legato mode: (tag, pitch), most recent last.
+    var monoStack: [(tag: Int, pitch: Int)] = []
+
+    let mixL = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
+    let mixR = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
+
+    var peak: Float = 0
+    var sumSquares = 0.0
+    var sampleCount = 0
+    var analysisPeak: Float = 0
+
+    init(id: String, patch: SynthPatch) {
+        self.id = id
+        self.patch = patch
+        pendingOffs.reserveCapacity(256)
+        monoStack.reserveCapacity(32)
+    }
+
+    deinit { mixL.deallocate(); mixR.deallocate() }
+
+    func load(_ t: CompiledTrack, ctx: RenderContext, beat: Double) {
+        if t.patch.engine != patch.engine || t.patch.voice.mode != patch.voice.mode {
+            for v in voices { v.kill() }
+            monoStack.removeAll(keepingCapacity: true)
+        }
+        patch = t.patch
+        events = t.events
+        seek(beat)
+        targetGain = t.gain
+        pan = t.pan
+
+        // Reuse effect processors whose slot id and kind match, to keep tails alive.
+        var next: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
+        for slot in t.effects {
+            let proc = effects.first(where: { $0.id == slot.id && $0.kind == slot.kind })?.proc
+                ?? makeEffect(slot.kind, sr: ctx.sampleRate)
+            proc.update(slot, ctx: ctx)
+            next.append((slot.id, slot.kind, slot.enabled, proc))
+        }
+        effects = next
+    }
+
+    func seek(_ beat: Double) {
+        var lo = 0, hi = events.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if events[mid].beat < beat - 1e-9 { lo = mid + 1 } else { hi = mid }
+        }
+        cursor = lo
+    }
+
+    /// Fires note-ons and note-offs for events in [from, to).
+    func schedule(from: Double, to: Double, ctx: RenderContext) {
+        var i = 0
+        while i < pendingOffs.count {
+            if pendingOffs[i].end < to {
+                noteOff(tag: pendingOffs[i].tag)
+                pendingOffs.remove(at: i)
+            } else {
+                i += 1
+            }
+        }
+        while cursor < events.count && events[cursor].beat < to {
+            let e = events[cursor]
+            if e.beat >= from - 1e-9 {
+                let tag = noteOn(pitch: e.pitch, velocity: e.velocity, ctx: ctx)
+                pendingOffs.append((e.beat + e.duration, tag))
+            }
+            cursor += 1
+        }
+    }
+
+    func releasePending() {
+        for p in pendingOffs { noteOff(tag: p.tag) }
+        pendingOffs.removeAll(keepingCapacity: true)
+    }
+
+    @discardableResult
+    func noteOn(pitch: Int, velocity: Double, ctx: RenderContext) -> Int {
+        tagCounter += 1
+        order += 1
+        let tag = tagCounter
+        let sr = ctx.sampleRate
+
+        if patch.engine != .drums && patch.voice.mode != .poly {
+            let v = voices[0]
+            let legato = patch.voice.mode == .legato && v.active && !v.released && !monoStack.isEmpty
+            monoStack.append((tag, pitch))
+            if legato {
+                v.glide(to: pitch, tag: tag)
+            } else {
+                v.trigger(pitch: pitch, velocity: velocity, tag: tag, order: order, patch: patch, sr: sr, legato: false)
+            }
+            return tag
+        }
+
+        if patch.engine == .drums, DrumPiece.forNote(pitch).isHat {
+            for v in voices where v.active && DrumPiece.forNote(v.pitch) == .openHat { v.drum.chokeNow() }
+        } else if patch.engine != .drums {
+            for v in voices where v.active && !v.released && v.pitch == pitch { v.release(engine: patch.engine) }
+        }
+
+        let limit = patch.engine == .drums ? TrackProcessor.maxVoices : Int(clampD(patch.voice.polyphony, 1, Double(TrackProcessor.maxVoices)))
+        var chosen: Voice?
+        for i in 0..<limit where !voices[i].active { chosen = voices[i]; break }
+        if chosen == nil {
+            var best: Voice?
+            for i in 0..<limit where voices[i].released {
+                if best == nil || voices[i].level < best!.level { best = voices[i] }
+            }
+            if best == nil {
+                for i in 0..<limit where best == nil || voices[i].startOrder < best!.startOrder { best = voices[i] }
+            }
+            chosen = best
+        }
+        chosen?.trigger(pitch: pitch, velocity: velocity, tag: tag, order: order, patch: patch, sr: sr, legato: false)
+        return tag
+    }
+
+    func noteOff(tag: Int) {
+        if patch.engine != .drums && patch.voice.mode != .poly {
+            guard let idx = monoStack.firstIndex(where: { $0.tag == tag }) else { return }
+            let wasTop = idx == monoStack.count - 1
+            monoStack.remove(at: idx)
+            let v = voices[0]
+            guard wasTop else { return }
+            if let prev = monoStack.last {
+                v.glide(to: prev.pitch, tag: prev.tag)
+            } else {
+                v.release(engine: patch.engine)
+            }
+            return
+        }
+        for v in voices where v.active && v.tag == tag { v.release(engine: patch.engine) }
+    }
+
+    func noteOff(pitch: Int) {
+        if patch.engine != .drums && patch.voice.mode != .poly {
+            for e in monoStack where e.pitch == pitch { noteOff(tag: e.tag) }
+            return
+        }
+        for v in voices where v.active && v.pitch == pitch { v.release(engine: patch.engine) }
+    }
+
+    func allNotesOff() {
+        pendingOffs.removeAll(keepingCapacity: true)
+        monoStack.removeAll(keepingCapacity: true)
+        for v in voices { v.release(engine: patch.engine) }
+    }
+
+    /// Renders voices + insert effects into mixL/mixR. Returns false if fully silent and idle.
+    func render(_ n: Int, ctx: RenderContext) {
+        for i in 0..<n { mixL[i] = 0; mixR[i] = 0 }
+        for v in voices where v.active {
+            v.render(n, patch: patch, ctx: ctx, outL: mixL, outR: mixR)
+        }
+        for fx in effects where fx.enabled {
+            fx.proc.process(mixL, mixR, n)
+        }
+    }
+}

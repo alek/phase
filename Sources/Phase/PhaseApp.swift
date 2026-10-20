@@ -1,0 +1,167 @@
+import AppKit
+import PhaseCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        // Dev aid: PHASE_SNAPSHOT=/path/out.png writes a PNG of the main window every 2 s.
+        if let path = ProcessInfo.processInfo.environment["PHASE_SNAPSHOT"] {
+            Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+                guard let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+enum EditorTab: String, CaseIterable {
+    case notes = "Notes", synth = "Synth", effects = "Effects", agent = "Agent"
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    let studio: Studio
+    let dispatcher: MCPDispatcher
+    let server: MCPHTTPServer
+    @Published var serverState: MCPHTTPServer.State = .starting
+    @Published var editorTab: EditorTab = .notes
+    @Published var exportMessage: String?
+
+    init() {
+        studio = Studio()
+        dispatcher = MCPDispatcher(studio: studio)
+        server = MCPHTTPServer(port: PhaseInfo.port, dispatcher: dispatcher)
+        server.onState = { [weak self] s in self?.serverState = s }
+        server.start()
+        installKeyMonitor()
+        if let t = ProcessInfo.processInfo.environment["PHASE_TAB"], let tab = EditorTab(rawValue: t) { editorTab = tab }
+    }
+
+    /// Space / Return / Delete act on the transport and clips unless a text field has focus.
+    private func installKeyMonitor() {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
+            if NSApp.keyWindow?.firstResponder is NSText { return event }
+            switch event.keyCode {
+            case 49: studio.togglePlay(); return nil
+            case 36: studio.returnToStart(); return nil
+            case 51, 117:
+                if let id = studio.selectedClipID { try? studio.removeClip(id); return nil }
+                return event
+            default: return event
+            }
+        }
+    }
+
+    var endpoint: String { "http://127.0.0.1:\(server.port)/mcp" }
+
+    /// Path of the stdio bridge shipped inside the app bundle (or next to a dev build).
+    var bridgePath: String {
+        let exe = Bundle.main.executableURL?.deletingLastPathComponent()
+        return exe?.appendingPathComponent("phase-mcp").path ?? "phase-mcp"
+    }
+
+    func openProject() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsOtherFileTypes = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try studio.open(url: url) } catch { alert("Couldn't open project", error) }
+    }
+
+    func saveProject(as: Bool = false) {
+        if !`as`, let url = studio.fileURL {
+            do { try studio.save(to: url) } catch { alert("Couldn't save project", error) }
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "\(studio.project.name).phase.json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try studio.save(to: url) } catch { alert("Couldn't save project", error) }
+    }
+
+    func exportAudio() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.wav]
+        panel.nameFieldStringValue = "\(studio.project.name).wav"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        exportMessage = "Rendering…"
+        Task {
+            do {
+                let r = try await studio.export(to: url)
+                exportMessage = String(format: "Exported %.1fs, peak %.1f dBFS", r.seconds, r.peakDb)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                exportMessage = nil
+                alert("Couldn't export audio", error)
+            }
+            try? await Task.sleep(for: .seconds(4))
+            exportMessage = nil
+        }
+    }
+
+    private func alert(_ title: String, _ error: Error) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = error.localizedDescription
+        a.runModal()
+    }
+}
+
+@main
+struct PhaseApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        WindowGroup("Phase") {
+            ContentView()
+                .environmentObject(model)
+                .environmentObject(model.studio)
+                .environmentObject(model.studio.live)
+                .frame(minWidth: 1100, minHeight: 720)
+                .preferredColorScheme(.dark)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Project") { model.studio.newProject() }.keyboardShortcut("n")
+                Button("Open…") { model.openProject() }.keyboardShortcut("o")
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Save") { model.saveProject() }.keyboardShortcut("s")
+                Button("Save As…") { model.saveProject(as: true) }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Divider()
+                Button("Export Audio…") { model.exportAudio() }.keyboardShortcut("e")
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo") { model.studio.undo() }.keyboardShortcut("z")
+                Button("Redo") { model.studio.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            }
+            CommandMenu("Transport") {
+                Button("Play / Stop  (Space)") { model.studio.togglePlay() }
+                Button("Return to Start  (Return)") { model.studio.returnToStart() }
+                Button("Toggle Loop") { model.studio.setLoop(enabled: !model.studio.project.loopEnabled) }.keyboardShortcut("l")
+                Divider()
+                Button("All Notes Off") { model.studio.panic() }.keyboardShortcut(".", modifiers: [.command])
+            }
+            CommandMenu("Track") {
+                Button("Add Track") { _ = try? model.studio.addTrack(preset: "Init Saw") }.keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("Delete Selected Clip  (Delete)") {
+                    if let id = model.studio.selectedClipID { try? model.studio.removeClip(id) }
+                }
+                Button("Duplicate Selected Clip") {
+                    if let id = model.studio.selectedClipID { _ = try? model.studio.duplicateClip(id) }
+                }.keyboardShortcut("d")
+            }
+        }
+    }
+}
