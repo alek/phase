@@ -12,38 +12,40 @@
 <link rel="apple-touch-icon" href="img/icon-512.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 :root {
-  --alu: #E4E4E0;
-  --paper: #EFEFEC;
-  --well: #D6D6D1;
-  --ink: #1A1A1A;
-  --ink2: #5E5E5A;
-  --ink3: #8D8D88;
-  --line: #C9C9C4;
-  --screen: #1A1A1A;
-  --on-screen: #FFFFFF;
-  --orange: #FF6A13;
-  --blue: #2F6BFF;
-  --green: #1DB46A;
-  --grey: #B9B9B4;
-  --key: #FAFAF8;
-  --key-black: #1A1A1A;
-  --gutter: clamp(16px, 4vw, 48px);
+  --body: #ECEBE7;
+  --case: #F5F4F1;
+  --rule: #CFCEC8;
+  --rule-strong: #1C1C1B;
+  --ink: #1C1C1B;
+  --ink2: #63625D;
+  --ink3: #96958F;
+  --slot: #DEDDD8;
+  --screen: #141414;
+  --orange: #F2550A;
+  --knob: #FBFBF9;
+  --key: #FBFBF9;
+  --key-black: #1C1C1B;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --gutter: clamp(16px, 3.4vw, 44px);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --alu: #1C1C1B;
-    --paper: #262625;
-    --well: #31312F;
-    --ink: #F0F0EC;
-    --ink2: #A9A9A4;
-    --ink3: #75756F;
-    --line: #3A3A38;
-    --screen: #0E0E0E;
-    --grey: #8C8C87;
+    --body: #151514;
+    --case: #1E1E1D;
+    --rule: #34342F;
+    --rule-strong: #E9E8E3;
+    --ink: #E9E8E3;
+    --ink2: #A2A19B;
+    --ink3: #6E6D68;
+    --slot: #2A2A28;
+    --screen: #0A0A0A;
+    --knob: #2E2E2C;
+    --key: #D9D8D3;
+    --key-black: #0F0F0F;
     color-scheme: dark;
   }
 }
@@ -52,252 +54,231 @@
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
-  background: var(--alu);
+  background: var(--body);
   color: var(--ink);
-  font-family: "Archivo", ui-sans-serif, system-ui, sans-serif;
-  font-size: 17px;
-  line-height: 1.5;
-  font-variation-settings: "wdth" 100;
+  font: 400 16px/1.5 "Inter Tight", "Helvetica Neue", Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
+  font-feature-settings: "tnum" 1, "ss01" 1;
 }
 a { color: inherit; }
 img { display: block; max-width: 100%; height: auto; }
-code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.86em; }
-:focus-visible { outline: 2px solid var(--orange); outline-offset: 3px; }
+code, pre, .mono { font-family: var(--mono); }
+:focus-visible { outline: 1.5px solid var(--orange); outline-offset: 2px; }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 0 var(--gutter); }
+.lbl { font: 500 11px/1.3 var(--mono); color: var(--ink3); letter-spacing: 0.02em; }
 
-.wrap { max-width: 1240px; margin: 0 auto; padding: 0 var(--gutter); }
-
-/* top bar */
-.bar {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 20px 0;
-}
-.mark { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 700; font-size: 20px; letter-spacing: -0.01em; }
-.mark img { width: 30px; height: 30px; }
-.bar nav { display: flex; gap: 24px; font-size: 15px; color: var(--ink2); }
-.bar nav a { text-decoration: none; }
+/* bar */
+.bar { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0 20px; align-items: center; height: 56px; border-bottom: 1px solid var(--rule-strong); }
+.mark { grid-column: span 3; display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
+.mark img { width: 22px; height: 22px; }
+.bar .lbl { grid-column: span 3; }
+.bar nav { grid-column: span 6; display: flex; justify-content: flex-end; gap: 28px; font-size: 14px; }
+.bar nav a { text-decoration: none; color: var(--ink2); }
 .bar nav a:hover { color: var(--ink); }
+.bar nav a.dl-link { color: var(--ink); }
+.bar nav a.dl-link::before { content: ""; display: inline-block; width: 6px; height: 6px; background: var(--orange); margin-right: 8px; transform: translateY(-1px); }
 
 /* hero */
-.hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-  gap: clamp(32px, 5vw, 80px);
-  align-items: center;
-  padding: clamp(24px, 6vw, 72px) 0 clamp(48px, 8vw, 112px);
-}
+.hero { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0 20px; padding: clamp(40px, 7vw, 96px) 0 clamp(56px, 8vw, 112px); align-items: end; }
+.hero-text { grid-column: 1 / span 5; }
+.hero-device { grid-column: 7 / span 6; }
 .wordmark {
-  margin: 0;
-  font-size: clamp(76px, 10.5vw, 148px);
-  line-height: 0.82;
-  font-weight: 800;
-  font-variation-settings: "wdth" 125;
-  letter-spacing: -0.045em;
+  margin: 0 0 0 -0.04em;
+  font-size: clamp(72px, 9.6vw, 136px);
+  line-height: 0.86;
+  font-weight: 500;
+  letter-spacing: -0.055em;
 }
-.lede {
-  margin: 28px 0 0;
-  max-width: 30ch;
-  font-size: clamp(20px, 2vw, 25px);
-  line-height: 1.3;
-  font-weight: 450;
-}
+.lede { margin: 32px 0 0; max-width: 34ch; font-size: clamp(18px, 1.55vw, 21px); line-height: 1.38; letter-spacing: -0.01em; }
 .lede span { color: var(--ink2); }
-.cta { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin-top: 36px; }
+.cta { margin-top: 40px; display: grid; grid-template-columns: auto 1fr; gap: 20px; align-items: center; }
 .btn {
-  display: inline-flex; align-items: center; gap: 12px;
-  padding: 15px 26px 15px 20px;
-  border-radius: 999px;
-  background: var(--orange);
-  color: #fff;
-  text-decoration: none;
-  font-weight: 650;
-  font-size: 17px;
-  transition: transform .12s ease, background .12s ease;
+  display: inline-flex; align-items: center; gap: 14px;
+  height: 48px; padding: 0 22px 0 18px;
+  background: var(--ink); color: var(--body);
+  border-radius: 2px;
+  text-decoration: none; font-weight: 500; font-size: 15px;
 }
-.btn:hover { background: #F25C05; }
-.btn:active { transform: scale(0.97); }
-.btn .dot { width: 22px; height: 22px; border-radius: 50%; background: #fff; display: grid; place-items: center; }
-.btn .dot::after { content: ""; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid var(--orange); margin-top: 2px; }
-.cta small { color: var(--ink2); font-size: 14px; line-height: 1.4; }
+.btn::before { content: ""; width: 8px; height: 8px; background: var(--orange); }
+.btn:hover { background: #000; }
+@media (prefers-color-scheme: dark) { .btn:hover { background: #fff; } }
+.btn:active { transform: translateY(1px); }
+.cta .lbl { line-height: 1.6; }
 
-/* the device */
+/* device */
 .device {
-  background: var(--paper);
-  border-radius: clamp(28px, 4vw, 44px);
-  overflow: hidden;
-  user-select: none;
-  -webkit-user-select: none;
+  background: var(--case);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 18px 20px 20px;
+  user-select: none; -webkit-user-select: none;
   touch-action: none;
-  box-shadow: 0 1px 0 rgba(255,255,255,.6) inset, 0 30px 60px -30px rgba(0,0,0,.35);
+  box-shadow: 0 1px 0 rgba(255,255,255,.7) inset, 0 24px 40px -28px rgba(0,0,0,.35);
 }
-.panel {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: clamp(20px, 4vw, 48px);
-  align-items: center;
-  padding: clamp(22px, 4vw, 40px) clamp(22px, 4vw, 44px) clamp(18px, 3vw, 28px);
-}
-.enc { position: relative; display: grid; justify-items: center; gap: 10px; cursor: ns-resize; }
-.enc .cap {
-  position: relative;
-  border-radius: 50%;
-  background: var(--c);
-  transition: transform .08s ease;
-}
-.enc:active .cap { transform: scale(0.97); }
-.enc .cap::after {
-  content: "";
-  position: absolute; left: 50%; top: 50%;
-  width: var(--pw); height: 32%;
-  margin-left: calc(var(--pw) / -2);
-  background: var(--ink-on, #1A1A1A);
-  border-radius: 99px;
-  transform-origin: 50% 0;
-  transform: rotate(calc(180deg + var(--a, 0deg))) translateY(18%);
-}
-.enc.big .cap { width: clamp(112px, 15vw, 168px); height: clamp(112px, 15vw, 168px); --pw: 9px; }
-.enc.small .cap { width: clamp(44px, 5vw, 56px); height: clamp(44px, 5vw, 56px); --pw: 4px; }
-.enc label { font-size: 13px; color: var(--ink2); white-space: nowrap; pointer-events: none; }
-.enc label b { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
-.smalls { display: grid; grid-template-columns: repeat(3, auto); justify-content: end; gap: clamp(14px, 3vw, 32px); }
+.dev-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.dev-top .name { font-weight: 600; font-size: 13px; letter-spacing: -0.01em; }
+.led { display: inline-flex; align-items: center; gap: 7px; }
+.led i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink3); transition: background .08s; }
+.led.on i { background: var(--orange); box-shadow: 0 0 6px var(--orange); }
 
-.screen { background: var(--screen); color: var(--on-screen); padding: 14px clamp(22px, 4vw, 44px) 18px; }
-.screen-top { display: flex; justify-content: space-between; font-size: 13px; color: rgba(255,255,255,.55); font-variant-numeric: tabular-nums; }
-.screen-top b { color: #fff; font-weight: 600; }
-#scope { width: 100%; height: clamp(84px, 11vw, 120px); display: block; }
+.screen { background: var(--screen); border-radius: 2px; padding: 8px 12px 6px; }
+.screen-top { display: flex; justify-content: space-between; font: 500 11px/1.4 var(--mono); color: #7C7B76; }
+.screen-top b { color: #F0EFEA; font-weight: 500; }
+#scope { display: block; width: 100%; height: clamp(64px, 7vw, 88px); }
 
-.keys { position: relative; display: flex; height: clamp(110px, 13vw, 150px); background: var(--screen); padding: 0 6px 6px; gap: 3px; }
+.controls { display: grid; grid-template-columns: 1fr auto; gap: 20px; align-items: center; margin: 18px 0 16px; }
+.encs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.enc { display: grid; justify-items: center; gap: 6px; cursor: ns-resize; }
+.dial { position: relative; width: 72px; height: 72px; }
+.dial svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.dial svg line { stroke: var(--ink3); stroke-width: 1; }
+.dial svg line.major { stroke: var(--ink); }
+.cap {
+  position: absolute; left: 14px; top: 14px; width: 44px; height: 44px; border-radius: 50%;
+  background: var(--knob);
+  border: 1px solid var(--rule);
+  box-shadow: 0 2px 3px rgba(0,0,0,.12), 0 0 0 3px var(--case);
+}
+.cap::after {
+  content: ""; position: absolute; left: 50%; top: 4px;
+  width: 2px; height: 14px; margin-left: -1px;
+  background: var(--ink);
+  transform-origin: 50% 17px;
+  transform: rotate(var(--a, 0deg));
+}
+.enc.accent .cap::after { background: var(--orange); }
+.enc .val { font: 500 11px/1 var(--mono); color: var(--ink); }
+.enc .lbl { pointer-events: none; }
+
+.grille {
+  width: 104px; height: 72px;
+  background-image: radial-gradient(circle, var(--ink) 1.3px, transparent 1.6px);
+  background-size: 8px 8px;
+  background-position: center;
+  opacity: .82;
+}
+
+.keys { position: relative; display: flex; gap: 2px; height: clamp(96px, 10vw, 124px); background: var(--screen); padding: 2px; border-radius: 2px; }
 .key {
   position: relative; flex: 1 1 0; min-width: 0;
   background: var(--key);
-  border-radius: 0 0 9px 9px;
+  border-radius: 0 0 1px 1px;
   display: flex; align-items: flex-end; justify-content: center;
-  padding-bottom: 10px;
-  font-size: 12px; font-weight: 600; color: var(--ink3);
+  padding-bottom: 8px;
+  font: 500 10px/1 var(--mono); color: #96958F;
   cursor: pointer;
-  transition: background .05s;
 }
-.key.on { background: var(--orange); color: #fff; }
-.key:not(.black) { color: #8D8D88; }
 .key.black {
-  position: absolute; top: 0;
-  width: calc((100% - 12px) / var(--n) * 0.62);
+  position: absolute; top: 2px;
   height: 58%;
   background: var(--key-black);
-  border: 3px solid var(--screen); border-top: 0;
-  border-radius: 0 0 8px 8px;
-  color: #8D8D88;
+  color: #6E6D68;
   z-index: 2;
-  padding-bottom: 8px;
+  padding-bottom: 7px;
 }
-.key.black.on { background: var(--orange); color: #fff; }
-.hint { display: flex; justify-content: space-between; gap: 16px; padding: 12px clamp(22px, 4vw, 44px) 16px; font-size: 13px; color: var(--ink2); }
-.hint kbd { font: inherit; font-weight: 650; color: var(--ink); background: var(--well); border-radius: 5px; padding: 1px 6px; }
+.key.on, .key.black.on { background: var(--orange); color: #fff; }
+.dev-foot { display: flex; justify-content: space-between; gap: 16px; margin-top: 12px; }
+.dev-foot kbd { font: inherit; color: var(--ink); border: 1px solid var(--rule); border-radius: 2px; padding: 0 4px; }
 
-/* sections */
-section { padding: clamp(56px, 9vw, 120px) 0; border-top: 1px solid var(--line); }
-.sec-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: clamp(24px, 5vw, 80px); align-items: start; margin-bottom: clamp(32px, 5vw, 64px); }
-h2 {
-  margin: 0;
-  font-size: clamp(34px, 4.2vw, 58px);
-  line-height: 0.95;
-  font-weight: 750;
-  font-variation-settings: "wdth" 112;
-  letter-spacing: -0.035em;
-}
-.sec-head p { margin: 0; max-width: 56ch; font-size: clamp(18px, 1.6vw, 20px); color: var(--ink2); line-height: 1.45; }
-.sec-head p strong { color: var(--ink); font-weight: 600; }
+/* sections: spec-sheet rows */
+.row { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0 20px; padding-bottom: clamp(48px, 7vw, 96px); }
+.row::before { content: ""; grid-column: 1 / -1; border-top: 1px solid var(--rule-strong); margin-bottom: clamp(48px, 7vw, 96px); }
+.row > .side { grid-column: 1 / span 3; }
+.row > .main { grid-column: 4 / span 9; min-width: 0; }
+.side .lbl { display: block; position: sticky; top: 20px; }
+h2 { margin: 0; font-size: clamp(30px, 3.4vw, 46px); line-height: 1.04; font-weight: 500; letter-spacing: -0.035em; max-width: 18ch; }
+.intro { margin: 20px 0 0; max-width: 60ch; font-size: 17px; color: var(--ink2); line-height: 1.5; }
+.intro strong { color: var(--ink); font-weight: 500; }
+.block { margin-top: clamp(32px, 5vw, 56px); }
 
-.shot { border-radius: 18px; overflow: hidden; border: 1px solid var(--line); background: var(--paper); }
-.shots { display: grid; gap: clamp(16px, 2vw, 24px); }
-.shots figcaption { margin-top: 12px; font-size: 14px; color: var(--ink2); }
+.shot { border: 1px solid var(--rule); border-radius: 2px; overflow: hidden; background: var(--case); }
+figure { margin: 0; }
+figcaption { margin-top: 10px; }
 
-/* engine table */
-.table { width: 100%; border-collapse: collapse; font-size: 16px; }
-.table tr { border-top: 1px solid var(--line); }
-.table tr:last-child { border-bottom: 1px solid var(--line); }
-.table td { padding: 16px 12px 16px 0; vertical-align: baseline; }
-.table td:first-child { width: 44px; color: var(--ink3); font-variant-numeric: tabular-nums; font-size: 14px; }
-.table td.name { width: 22%; font-weight: 650; font-size: 19px; white-space: nowrap; }
-.table td.name i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 10px; background: var(--c); transform: translateY(-1px); }
-.table td.desc { color: var(--ink2); }
-.table td.ex { text-align: right; white-space: nowrap; color: var(--ink3); font-size: 14px; }
+/* engine spec table */
+.spec { width: 100%; border-collapse: collapse; }
+.spec tr { border-top: 1px solid var(--rule); }
+.spec tr:first-child { border-top-color: var(--rule-strong); }
+.spec tr:last-child { border-bottom: 1px solid var(--rule); }
+.spec th { text-align: left; font: 500 11px/1.3 var(--mono); color: var(--ink3); padding: 10px 16px 10px 0; }
+.spec td { padding: 14px 16px 14px 0; vertical-align: baseline; font-size: 15px; }
+.spec td.code { width: 52px; font: 500 11px/1 var(--mono); color: var(--ink3); }
+.spec td.name { width: 20%; font-weight: 500; font-size: 17px; letter-spacing: -0.01em; }
+.spec td.desc { color: var(--ink2); }
+.spec td.use { width: 18%; font: 400 12px/1.4 var(--mono); color: var(--ink3); padding-right: 0; }
 
-.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin-top: clamp(40px, 6vw, 72px); border-top: 1px solid var(--line); }
-.cell { padding: 24px 24px 8px 0; }
-.cell + .cell { padding-left: 24px; border-left: 1px solid var(--line); }
-.cell h3 { margin: 0 0 8px; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
-.cell p { margin: 0; color: var(--ink2); font-size: 16px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
-.chip { font-size: 13px; padding: 3px 10px; border-radius: 99px; background: var(--paper); border: 1px solid var(--line); color: var(--ink2); }
+.cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--rule-strong); }
+.col { padding: 18px 20px 0 0; }
+.col + .col { padding-left: 20px; border-left: 1px solid var(--rule); }
+.col h3 { margin: 0 0 8px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.col p { margin: 0; color: var(--ink2); font-size: 15px; }
+.tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 14px; }
+.tag { font: 400 11px/1 var(--mono); padding: 5px 7px; border: 1px solid var(--rule); border-radius: 2px; color: var(--ink2); }
 
 /* agent */
-.agent { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(20px, 3vw, 32px); }
-.term {
-  background: var(--screen); color: #EDEDE8;
-  border-radius: 18px;
-  padding: 22px 24px;
-  overflow-x: auto;
-  font-size: 14px; line-height: 1.65;
-}
-.term pre { margin: 0; white-space: pre; }
+.terms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.term { background: var(--screen); color: #E6E5E0; border-radius: 2px; padding: 14px 18px 18px; overflow-x: auto; font-size: 12.5px; line-height: 1.7; }
+.term .lbl { display: block; color: #7C7B76; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #2A2A28; }
+.term pre { margin: 0; white-space: pre; font-family: var(--mono); }
 .term .p { color: var(--orange); }
-.term .c { color: #8D8D88; }
-.term .t { color: #7FA6FF; }
-.term .g { color: #4FD592; }
-.term h3 { margin: 0 0 14px; font: 600 13px/1 "Archivo", sans-serif; color: #8D8D88; }
-.tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border-top: 1px solid var(--line); margin-top: clamp(32px, 4vw, 48px); }
-.tools div { padding: 14px 16px 14px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 130px 1fr; gap: 12px; font-size: 15px; }
-.tools div:nth-child(even) { padding-left: 16px; border-left: 1px solid var(--line); }
-.tools b { font-weight: 650; }
-.tools span { color: var(--ink2); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; line-height: 1.7; }
+.term .c { color: #7C7B76; }
+.term .t { color: #F0EFEA; }
+.term .d { color: #9E9D97; }
+.tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--rule-strong); }
+.tools div { display: grid; grid-template-columns: 88px 1fr; gap: 12px; padding: 12px 20px 12px 0; border-bottom: 1px solid var(--rule); }
+.tools div:nth-child(even) { padding-left: 20px; border-left: 1px solid var(--rule); }
+.tools b { font-weight: 500; font-size: 14px; }
+.tools span { font: 400 11.5px/1.75 var(--mono); color: var(--ink2); }
 
 /* download */
-.dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(20px, 3vw, 32px); align-items: start; }
-.files { display: grid; gap: 12px; }
-.file {
-  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 18px;
-  padding: 18px 20px;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  text-decoration: none;
-  transition: border-color .12s;
-}
-.file:hover { border-color: var(--ink); }
-.file .badge { width: 46px; height: 46px; border-radius: 50%; background: var(--c); display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px; }
-.file strong { display: block; font-size: 18px; font-weight: 650; }
-.file span { font-size: 14px; color: var(--ink2); }
-.file em { font-style: normal; font-size: 14px; color: var(--ink3); font-variant-numeric: tabular-nums; }
-.steps { margin: 0; padding: 0; list-style: none; counter-reset: s; }
-.steps li { counter-increment: s; display: grid; grid-template-columns: 34px 1fr; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); color: var(--ink2); font-size: 16px; }
-.steps li:last-child { border-bottom: 1px solid var(--line); }
-.steps li::before { content: counter(s, decimal-leading-zero); color: var(--ink3); font-size: 14px; font-variant-numeric: tabular-nums; padding-top: 2px; }
-.steps strong { color: var(--ink); font-weight: 600; }
-.steps code { background: var(--well); padding: 1px 6px; border-radius: 5px; color: var(--ink); word-break: break-all; }
-.sums { margin-top: 18px; font-size: 12px; color: var(--ink3); word-break: break-all; line-height: 1.7; }
+.dl { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 0 20px; }
+.files { grid-column: span 4; border-top: 1px solid var(--rule-strong); }
+.file { display: grid; grid-template-columns: 52px 1fr auto; align-items: center; gap: 0 12px; padding: 16px 0; border-bottom: 1px solid var(--rule); text-decoration: none; }
+.file .fmt { font: 500 11px/1 var(--mono); color: var(--ink3); }
+.file strong { font-weight: 500; font-size: 16px; display: block; }
+.file span.sub { font-size: 13px; color: var(--ink2); }
+.file .get { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--ink); border-radius: 2px; font-size: 13px; font-weight: 500; }
+.file:hover .get { background: var(--ink); color: var(--body); }
+.file .get small { font: 400 11px/1 var(--mono); color: var(--ink3); }
+.file:hover .get small { color: inherit; opacity: .7; }
+.sums { margin-top: 14px; word-break: break-all; }
 .sums a { color: var(--ink2); }
+.steps { grid-column: span 5; margin: 0; padding: 0; list-style: none; counter-reset: s; border-top: 1px solid var(--rule-strong); }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 40px 1fr; padding: 14px 0; border-bottom: 1px solid var(--rule); font-size: 15px; color: var(--ink2); }
+.steps li::before { content: counter(s); font: 500 11px/1.9 var(--mono); color: var(--ink3); }
+.steps strong { color: var(--ink); font-weight: 500; }
+.steps code { font-size: 12px; background: var(--slot); padding: 2px 5px; border-radius: 2px; color: var(--ink); word-break: break-all; }
 
-footer { border-top: 1px solid var(--line); padding: 28px 0 44px; font-size: 14px; color: var(--ink3); }
-footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.foot { border-top: 1px solid var(--rule-strong); display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0 20px; padding-top: 18px; padding-bottom: 40px; }
+.foot .lbl:first-child { grid-column: span 3; }
+.foot .lbl:last-child { grid-column: 4 / span 9; }
 
-@media (max-width: 900px) {
-  .hero, .sec-head, .agent, .dl { grid-template-columns: minmax(0, 1fr); }
-  .grid3 { grid-template-columns: minmax(0, 1fr); }
-  .cell + .cell { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); }
-  .tools { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 980px) {
+  .hero-text { grid-column: 1 / -1; }
+  .hero-device { grid-column: 1 / -1; margin-top: 48px; }
+  .row > .side { grid-column: 1 / -1; margin-bottom: 16px; }
+  .row > .main { grid-column: 1 / -1; }
+  .bar .lbl { display: none; }
+  .bar nav { grid-column: span 9; }
+  .cols, .terms, .tools { grid-template-columns: minmax(0, 1fr); }
+  .col + .col { padding-left: 0; border-left: 0; border-top: 1px solid var(--rule); margin-top: 18px; }
   .tools div:nth-child(even) { padding-left: 0; border-left: 0; }
-  .table td.ex { display: none; }
+  .files, .steps { grid-column: 1 / -1; }
+  .steps { margin-top: 32px; }
+  .foot .lbl:first-child, .foot .lbl:last-child { grid-column: 1 / -1; }
 }
-@media (max-width: 560px) {
-  .bar nav a:not(:last-child) { display: none; }
-  .panel { grid-template-columns: 1fr; justify-items: center; }
-  .smalls { justify-content: center; }
+@media (max-width: 600px) {
+  .bar nav a:not(.dl-link) { display: none; }
+  .controls { grid-template-columns: 1fr; }
+  .grille { display: none; }
+  .dial { width: 64px; height: 64px; }
+  .cap { left: 10px; top: 10px; }
   .key.hi { display: none; }
-  .table td.name { width: auto; }
-  .table tr { display: grid; grid-template-columns: 36px 1fr; }
-  .table td.desc { grid-column: 2; padding-top: 0; }
-  .tools div { grid-template-columns: 1fr; gap: 4px; }
+  .spec td.use { display: none; }
+  .spec td.name { width: auto; }
+  .cta { grid-template-columns: 1fr; }
+  .tools div { grid-template-columns: 1fr; gap: 2px; }
+  .dev-foot .lbl:last-child { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -307,195 +288,199 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
 <div class="wrap">
   <header class="bar">
     <a class="mark" href="#top" aria-label="phase home"><img src="img/icon-512.png" alt="">phase</a>
+    <span class="lbl">synth studio / macOS / v1.0.0</span>
     <nav>
+      <a href="#studio">studio</a>
       <a href="#engines">engines</a>
       <a href="#agent">agent</a>
-      <a href="#download">download</a>
+      <a class="dl-link" href="#download">download</a>
     </nav>
   </header>
 
   <div class="hero" id="top">
-    <div>
+    <div class="hero-text">
       <h1 class="wordmark">phase</h1>
       <p class="lede">A synth studio for the Mac. <span>Compose by hand, or let an AI agent write, sound-design and mix the track for you.</span></p>
       <div class="cta">
-        <a class="btn" href="download/Phase-1.0.0.dmg" download><span class="dot" aria-hidden="true"></span>Download for Mac</a>
-        <small>version 1.0.0 · 2.4 MB<br>macOS 15 or later, Apple silicon and Intel</small>
+        <a class="btn" href="download/Phase-1.0.0.dmg" download>Download for Mac</a>
+        <span class="lbl">v1.0.0 &nbsp;2.5 MB<br>macOS 15+ &nbsp;universal</span>
       </div>
     </div>
 
-    <div class="device" aria-label="Playable synth demo">
-      <div class="panel">
-        <div class="enc big" id="enc-cutoff" style="--c: var(--orange)" role="slider" tabindex="0" aria-label="Filter cutoff">
-          <div class="cap"></div>
-          <label>cutoff <b data-v></b></label>
+    <div class="hero-device">
+      <div class="device" aria-label="Playable synth demo">
+        <div class="dev-top">
+          <span class="name">phase</span>
+          <span class="led lbl" id="led"><i></i>signal</span>
         </div>
-        <div class="smalls">
-          <div class="enc small" id="enc-res" style="--c: var(--blue)" role="slider" tabindex="0" aria-label="Resonance">
-            <div class="cap"></div><label>reso <b data-v></b></label>
+        <div class="screen">
+          <div class="screen-top"><span id="readout">— — —</span><span>oct <b id="oct">4</b></span></div>
+          <canvas id="scope" aria-hidden="true"></canvas>
+        </div>
+        <div class="controls">
+          <div class="encs">
+            <div class="enc accent" id="enc-cutoff" role="slider" tabindex="0" aria-label="Filter cutoff"><div class="dial"><div class="cap"></div></div><span class="val" data-v></span><span class="lbl">cutoff</span></div>
+            <div class="enc" id="enc-res" role="slider" tabindex="0" aria-label="Resonance"><div class="dial"><div class="cap"></div></div><span class="val" data-v></span><span class="lbl">reso</span></div>
+            <div class="enc" id="enc-rel" role="slider" tabindex="0" aria-label="Release"><div class="dial"><div class="cap"></div></div><span class="val" data-v></span><span class="lbl">release</span></div>
+            <div class="enc" id="enc-wave" role="slider" tabindex="0" aria-label="Waveform"><div class="dial"><div class="cap"></div></div><span class="val" data-v></span><span class="lbl">wave</span></div>
           </div>
-          <div class="enc small" id="enc-rel" style="--c: var(--green)" role="slider" tabindex="0" aria-label="Release">
-            <div class="cap"></div><label>release <b data-v></b></label>
-          </div>
-          <div class="enc small" id="enc-wave" style="--c: var(--grey)" role="slider" tabindex="0" aria-label="Waveform">
-            <div class="cap"></div><label>wave <b data-v></b></label>
-          </div>
+          <div class="grille" aria-hidden="true"></div>
+        </div>
+        <div class="keys" id="keys"></div>
+        <div class="dev-foot">
+          <span class="lbl">keys <kbd>A</kbd>–<kbd>'</kbd> &nbsp;octave <kbd>Z</kbd><kbd>X</kbd></span>
+          <span class="lbl">drag dials vertically</span>
         </div>
       </div>
-      <div class="screen">
-        <div class="screen-top"><span id="readout">play a key</span><span>oct <b id="oct">4</b></span></div>
-        <canvas id="scope" aria-hidden="true"></canvas>
-      </div>
-      <div class="keys" id="keys"></div>
-      <div class="hint"><span>Type <kbd>A</kbd>–<kbd>'</kbd> to play, <kbd>Z</kbd> <kbd>X</kbd> for octave</span><span>drag the knobs</span></div>
     </div>
   </div>
 </div>
 
-<section>
-  <div class="wrap">
-    <div class="sec-head">
+<section id="studio">
+  <div class="wrap row">
+    <div class="side"><span class="lbl">studio</span></div>
+    <div class="main">
       <h2>A whole studio in one window.</h2>
-      <p>An arrangement timeline, a piano roll, a synth editor and effect chains, all in one window. Every track has its own synth, effects, and <strong>MIDI output</strong>, so a track can play the built-in engine, a hardware synth, or both. Phase is native Swift, about 2&nbsp;MB, and starts instantly.</p>
-    </div>
-    <div class="shots">
-      <figure style="margin:0">
+      <p class="intro">An arrangement timeline, a piano roll, a synth editor and effect chains, all in one window. Every track has its own synth, effects and <strong>MIDI output</strong>, so a track can play the built-in engine, a hardware synth, or both. Native Swift, about 2&nbsp;MB, starts instantly.</p>
+      <figure class="block">
         <div class="shot">
           <picture>
             <source srcset="img/app-notes-dark.jpg" media="(prefers-color-scheme: dark)">
             <img src="img/app-notes-light.jpg" width="1600" height="1094" alt="Phase showing four tracks on the arrangement timeline and a drum pattern in the piano roll" loading="lazy">
           </picture>
         </div>
-        <figcaption>The arrangement and piano roll, with the demo song that opens on first launch.</figcaption>
+        <figcaption class="lbl">The arrangement and piano roll, with the demo song that opens on first launch.</figcaption>
       </figure>
     </div>
   </div>
 </section>
 
 <section id="engines">
-  <div class="wrap">
-    <div class="sec-head">
+  <div class="wrap row">
+    <div class="side"><span class="lbl">engines</span></div>
+    <div class="main">
       <h2>Seven engines, one voice.</h2>
-      <p>Every engine feeds the same voice section: a multimode filter with drive, amp and mod envelopes, two tempo-synced LFOs, a six-slot mod matrix, and poly, mono or legato with glide. Learn it once and you know all seven. <strong>32 presets</strong> to start from.</p>
-    </div>
-    <table class="table">
-      <tr><td>01</td><td class="name"><i style="--c: var(--orange)"></i>analog</td><td class="desc">Band-limited saw, square and triangle with sub, noise and 7-voice unison.</td><td class="ex">basses, leads</td></tr>
-      <tr><td>02</td><td class="name"><i style="--c: var(--blue)"></i>wavetable</td><td class="desc">Six morphing band-limited tables, scanned by envelope or LFO.</td><td class="ex">pads, motion</td></tr>
-      <tr><td>03</td><td class="name"><i style="--c: var(--green)"></i>fm</td><td class="desc">Four operators, eight algorithms, per-operator envelopes and feedback.</td><td class="ex">keys, bells, bass</td></tr>
-      <tr><td>04</td><td class="name"><i style="--c: var(--grey)"></i>additive</td><td class="desc">Sixteen partials with tilt, even/odd balance and inharmonic stretch.</td><td class="ex">organs, glass</td></tr>
-      <tr><td>05</td><td class="name"><i style="--c: var(--orange)"></i>pluck</td><td class="desc">Karplus-Strong strings with damping and pick position.</td><td class="ex">guitars, harps</td></tr>
-      <tr><td>06</td><td class="name"><i style="--c: var(--blue)"></i>modal</td><td class="desc">Struck resonators modelled as bar, bell, glass, membrane, string or tube.</td><td class="ex">mallets, percussion</td></tr>
-      <tr><td>07</td><td class="name"><i style="--c: var(--green)"></i>drums</td><td class="desc">A synthesized kit on the General MIDI map, with tunable kick, snare, hats and toms.</td><td class="ex">beats</td></tr>
-    </table>
+      <p class="intro">Every engine feeds the same voice section: a multimode filter with drive, amp and mod envelopes, two tempo-synced LFOs, a six-slot mod matrix, and poly, mono or legato with glide. Learn it once and you know all seven. <strong>32 presets</strong> to start from.</p>
+      <table class="spec block">
+        <tr><th>id</th><th>engine</th><th>method</th><th>use</th></tr>
+        <tr><td class="code">E1</td><td class="name">analog</td><td class="desc">Band-limited saw, square and triangle with sub, noise and 7-voice unison.</td><td class="use">bass, lead</td></tr>
+        <tr><td class="code">E2</td><td class="name">wavetable</td><td class="desc">Six morphing band-limited tables, scanned by envelope or LFO.</td><td class="use">pad, motion</td></tr>
+        <tr><td class="code">E3</td><td class="name">fm</td><td class="desc">Four operators, eight algorithms, per-operator envelopes and feedback.</td><td class="use">keys, bell, bass</td></tr>
+        <tr><td class="code">E4</td><td class="name">additive</td><td class="desc">Sixteen partials with tilt, even/odd balance and inharmonic stretch.</td><td class="use">organ, glass</td></tr>
+        <tr><td class="code">E5</td><td class="name">pluck</td><td class="desc">Karplus-Strong strings with damping and pick position.</td><td class="use">guitar, harp</td></tr>
+        <tr><td class="code">E6</td><td class="name">modal</td><td class="desc">Struck resonators modelled as bar, bell, glass, membrane, string or tube.</td><td class="use">mallet, perc</td></tr>
+        <tr><td class="code">E7</td><td class="name">drums</td><td class="desc">A synthesized kit on the General MIDI map, with tunable kick, snare, hats and toms.</td><td class="use">beats</td></tr>
+      </table>
 
-    <div class="grid3">
-      <div class="cell">
-        <h3>Effects on every track</h3>
-        <p>Chain them on any track or the master bus. A safety limiter guards the output.</p>
-        <div class="chips"><span class="chip">drive</span><span class="chip">bitcrush</span><span class="chip">chorus</span><span class="chip">phaser</span><span class="chip">delay</span><span class="chip">reverb</span><span class="chip">eq</span><span class="chip">compressor</span><span class="chip">autofilter</span></div>
+      <div class="cols block">
+        <div class="col">
+          <h3>Effects</h3>
+          <p>Chain them on any track or the master bus. A safety limiter guards the output.</p>
+          <div class="tags"><span class="tag">drive</span><span class="tag">bitcrush</span><span class="tag">chorus</span><span class="tag">phaser</span><span class="tag">delay</span><span class="tag">reverb</span><span class="tag">eq</span><span class="tag">compressor</span><span class="tag">autofilter</span></div>
+        </div>
+        <div class="col">
+          <h3>MIDI in and out</h3>
+          <p>Send each track to its own device and channel, sample-timed and latency-compensated. Phase also appears as “Phase Virtual Out” for your DAW. A MIDI keyboard plays the selected track.</p>
+        </div>
+        <div class="col">
+          <h3>Computer keyboard</h3>
+          <p>No MIDI keyboard? The computer keyboard plays any track, as in the panel above. Export the song to 24-bit WAV.</p>
+        </div>
       </div>
-      <div class="cell">
-        <h3>MIDI in and out</h3>
-        <p>Send each track to its own device and channel, sample-timed and latency-compensated. Phase also shows up as “Phase Virtual Out” so your DAW can record it. A MIDI keyboard plays the selected track.</p>
-      </div>
-      <div class="cell">
-        <h3>Play with your keyboard</h3>
-        <p>No MIDI keyboard? The computer keyboard plays any track, just like the demo above. Then export the song to 24-bit WAV.</p>
-      </div>
-    </div>
 
-    <div class="shots" style="margin-top: clamp(40px, 6vw, 72px)">
-      <figure style="margin:0">
+      <figure class="block">
         <div class="shot">
           <picture>
             <source srcset="img/app-synth-dark.jpg" media="(prefers-color-scheme: dark)">
-            <img src="img/app-synth-light.jpg" width="1600" height="1007" alt="The synth editor with colored encoders grouped into kick, snare, hats, filter and envelope sections" loading="lazy">
+            <img src="img/app-synth-light.jpg" width="1600" height="1007" alt="The synth editor with encoders grouped into kick, snare, hats, filter and envelope sections" loading="lazy">
           </picture>
         </div>
-        <figcaption>The synth editor. Blue knobs shape the source, green the filter, orange the envelopes.</figcaption>
+        <figcaption class="lbl">The synth editor. Blue shapes the source, green the filter, orange the envelopes.</figcaption>
       </figure>
     </div>
   </div>
 </section>
 
 <section id="agent">
-  <div class="wrap">
-    <div class="sec-head">
+  <div class="wrap row">
+    <div class="side"><span class="lbl">agent / mcp</span></div>
+    <div class="main">
       <h2>Made for agents to play.</h2>
-      <p>Phase runs an <strong>MCP server</strong> on your Mac. Connect Claude or any MCP client and it can do everything you can: build tracks, design sounds, write chords and drum patterns, add effects, mix and export. It can't hear, so <code>analyze_mix</code> reports levels, clipping and frequency balance. You watch every change happen in the app and can undo any of it.</p>
-    </div>
-    <div class="agent">
-      <div class="term">
-        <h3>connect Claude Code</h3>
+      <p class="intro">Phase runs an <strong>MCP server</strong> on your Mac. Connect Claude or any MCP client and it can do everything you can: build tracks, design sounds, write chords and drum patterns, add effects, mix and export. It can't hear, so <code>analyze_mix</code> reports levels, clipping and frequency balance. Every change shows up in the app, and every change can be undone.</p>
+      <div class="terms block">
+        <div class="term">
+          <span class="lbl">connect / claude code</span>
 <pre><span class="p">$</span> claude mcp add --transport http phase \
     http://127.0.0.1:7341/mcp
 
-<span class="c"># or, for Claude Desktop and other stdio clients:</span>
-{ <span class="t">"mcpServers"</span>: { <span class="t">"phase"</span>: {
-  <span class="t">"command"</span>: <span class="g">"/Applications/Phase.app/Contents/MacOS/phase-mcp"</span>
+<span class="c"># claude desktop and other stdio clients</span>
+{ "mcpServers": { "phase": {
+  "command": "/Applications/Phase.app/
+              Contents/MacOS/phase-mcp"
 } } }</pre>
-      </div>
-      <div class="term">
-        <h3>then ask</h3>
-<pre><span class="p">›</span> make a slow lo-fi beat in D minor with a
-  warm Rhodes, a sub bass and dusty drums
+        </div>
+        <div class="term">
+          <span class="lbl">example session</span>
+<pre><span class="p">›</span> slow lo-fi beat in D minor, warm
+  rhodes, sub bass, dusty drums
 
-  <span class="t">set_song</span>         bpm 78, key D minor
-  <span class="t">add_track</span>        keys · fm · “Rhodes”
-  <span class="t">add_chords</span>       Dm9 Gm7 Bbmaj7 A7b9, strummed
-  <span class="t">add_drum_pattern</span> x...x.x. swing 0.18
-  <span class="t">add_effect</span>       bitcrush, reverb
-  <span class="t">analyze_mix</span>      peak −1.2 dB, low end +3 dB
-  <span class="t">update_track</span>     bass −2 dB
-  <span class="g">done</span> · 4 tracks, 16 bars</pre>
+<span class="t">set_song        </span> <span class="d">bpm 78, D minor</span>
+<span class="t">add_track       </span> <span class="d">keys, fm, “Rhodes”</span>
+<span class="t">add_chords      </span> <span class="d">Dm9 Gm7 Bbmaj7 A7b9</span>
+<span class="t">add_drum_pattern</span> <span class="d">x...x.x. swing .18</span>
+<span class="t">add_effect      </span> <span class="d">bitcrush, reverb</span>
+<span class="t">analyze_mix     </span> <span class="d">peak −1.2 dB, lows +3</span>
+<span class="t">update_track    </span> <span class="d">bass −2 dB</span></pre>
+        </div>
       </div>
-    </div>
-    <div class="tools">
-      <div><b>song</b><span>new_project set_song transport history save_project open_project</span></div>
-      <div><b>tracks</b><span>add_track update_track remove_track duplicate_track unmute_all set_synth</span></div>
-      <div><b>notes</b><span>add_clip add_notes add_chords add_drum_pattern transform_notes play_notes</span></div>
-      <div><b>effects</b><span>add_effect update_effect remove_effect</span></div>
-      <div><b>midi</b><span>list_midi_devices set_midi_output</span></div>
-      <div><b>listen</b><span>analyze_mix export_audio get_project describe_synth list_presets</span></div>
+      <div class="tools block">
+        <div><b>song</b><span>new_project set_song transport history save_project open_project</span></div>
+        <div><b>tracks</b><span>add_track update_track remove_track duplicate_track unmute_all set_synth</span></div>
+        <div><b>notes</b><span>add_clip add_notes add_chords add_drum_pattern transform_notes play_notes</span></div>
+        <div><b>effects</b><span>add_effect update_effect remove_effect</span></div>
+        <div><b>midi</b><span>list_midi_devices set_midi_output</span></div>
+        <div><b>listen</b><span>analyze_mix export_audio get_project describe_synth list_presets</span></div>
+      </div>
     </div>
   </div>
 </section>
 
 <section id="download">
-  <div class="wrap">
-    <div class="sec-head">
+  <div class="wrap row">
+    <div class="side"><span class="lbl">download</span></div>
+    <div class="main">
       <h2>Get phase.</h2>
-      <p>Free. One universal app for Apple silicon and Intel Macs running <strong>macOS 15 Sequoia or later</strong>. No account, and nothing leaves your Mac: the agent server only listens on your own computer.</p>
-    </div>
-    <div class="dl">
-      <div class="files">
-        <a class="file" href="download/Phase-1.0.0.dmg" download>
-          <span class="badge" style="--c: var(--orange)">dmg</span>
-          <span><strong>Phase 1.0.0</strong><span>Disk image, drag to Applications</span></span>
-          <em>2.4 MB</em>
-        </a>
-        <a class="file" href="download/Phase-1.0.0.zip" download>
-          <span class="badge" style="--c: var(--ink3)">zip</span>
-          <span><strong>Phase 1.0.0</strong><span>Zipped app</span></span>
-          <em>2.1 MB</em>
-        </a>
-        <p class="sums">SHA-256 checksums: <a href="download/SHA256SUMS">SHA256SUMS</a></p>
+      <p class="intro">Free. One universal app for Apple silicon and Intel Macs running <strong>macOS 15 or later</strong>. No account, and nothing leaves your Mac: the agent server only listens on your own computer.</p>
+      <div class="dl block">
+        <div class="files">
+          <a class="file" href="download/Phase-1.0.0.dmg" download>
+            <span class="fmt">.dmg</span>
+            <span><strong>Phase 1.0.0</strong><span class="sub">Disk image</span></span>
+            <span class="get">Download <small>2.5 MB</small></span>
+          </a>
+          <a class="file" href="download/Phase-1.0.0.zip" download>
+            <span class="fmt">.zip</span>
+            <span><strong>Phase 1.0.0</strong><span class="sub">Zipped app</span></span>
+            <span class="get">Download <small>2.2 MB</small></span>
+          </a>
+          <p class="sums lbl">sha-256: <a href="download/SHA256SUMS">SHA256SUMS</a></p>
+        </div>
+        <ol class="steps">
+          <li><span>Open the disk image and drag <strong>Phase</strong> to Applications.</span></li>
+          <li><span>Phase isn't notarized by Apple yet, so macOS blocks the first launch. Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong>.</span></li>
+          <li><span>Or run once in Terminal: <code>xattr -dr com.apple.quarantine /Applications/Phase.app</code></span></li>
+          <li><span>Phase opens with a demo song. Press <strong>space</strong> to play.</span></li>
+        </ol>
       </div>
-      <ol class="steps">
-        <li><span>Open the disk image and drag <strong>Phase</strong> to Applications.</span></li>
-        <li><span>Phase isn't notarized by Apple yet, so the first launch is blocked. Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong>.</span></li>
-        <li><span>Or run this once in Terminal instead: <code>xattr -dr com.apple.quarantine /Applications/Phase.app</code></span></li>
-        <li><span>Phase opens with a demo song. Press <strong>space</strong> to play.</span></li>
-      </ol>
     </div>
   </div>
 </section>
 
 <footer>
-  <div class="wrap">
-    <span>phase 1.0.0 · a synth studio for macOS</span>
-    <span>phase.bleep.live</span>
-  </div>
+  <div class="wrap"><div class="foot">
+    <span class="lbl">phase v1.0.0</span>
+    <span class="lbl">phase.bleep.live</span>
+  </div></div>
 </footer>
 
 <script>
@@ -528,6 +513,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     for (const v of voices.values()) v.osc.forEach(o => o.type = waves[Math.round(params.wave * 3)]);
   }
 
+  const led = document.getElementById("led");
   function noteOn(midi) {
     ensureAudio();
     if (voices.has(midi)) return;
@@ -545,7 +531,8 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     });
     g.connect(filter);
     voices.set(midi, { osc, g });
-    readout.textContent = noteName(midi);
+    readout.textContent = noteName(midi) + "  " + f.toFixed(1) + " Hz";
+    led.classList.add("on");
   }
   function noteOff(midi) {
     const v = voices.get(midi);
@@ -556,6 +543,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     v.g.gain.setValueAtTime(v.g.gain.value, t);
     v.g.gain.setTargetAtTime(0, t, rel / 4);
     v.osc.forEach(o => o.stop(t + rel * 1.5));
+    if (!voices.size) led.classList.remove("on");
   }
   const names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
   const noteName = m => names[m % 12] + (Math.floor(m / 12) - 1);
@@ -569,7 +557,6 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
   const keysEl = document.getElementById("keys"), readout = document.getElementById("readout"), octEl = document.getElementById("oct");
   const isBlack = s => [1, 3, 6, 8, 10].includes(s % 12);
   const whites = [...Array(18).keys()].filter(s => !isBlack(s));
-  keysEl.style.setProperty("--n", whites.length);
   const keyEls = {};
   [...Array(18).keys()].forEach(s => {
     const el = document.createElement("div");
@@ -581,12 +568,12 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
   });
   function layoutBlacks() {
     const visible = whites.filter(s => getComputedStyle(keyEls[s]).display !== "none");
-    keysEl.style.setProperty("--n", visible.length);
-    const w = (keysEl.clientWidth - 12) / visible.length;
+    const w = (keysEl.clientWidth - 4 + 2) / visible.length;
     for (let s = 0; s < 18; s++) if (isBlack(s)) {
       const left = visible.indexOf(s - 1);
       keyEls[s].style.display = left < 0 ? "none" : "";
-      keyEls[s].style.left = (6 + (left + 1) * w - w * 0.31) + "px";
+      keyEls[s].style.width = (w * 0.6) + "px";
+      keyEls[s].style.left = (2 + (left + 1) * w - 1 - w * 0.3) + "px";
     }
   }
   layoutBlacks();
@@ -634,15 +621,32 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
   });
   ["pointerup", "pointercancel"].forEach(t => keysEl.addEventListener(t, e => release("p" + e.pointerId)));
 
-  // ---------- encoders ----------
+  // ---------- dials ----------
   const fmt = {
     cutoff: () => { const f = cutoffHz(); return f >= 1000 ? (f / 1000).toFixed(1) + "k" : Math.round(f) + ""; },
-    res: () => Math.round(params.res * 100),
+    res: () => Math.round(params.res * 100) + "",
     rel: () => (0.03 + params.rel * params.rel * 3).toFixed(2) + "s",
-    wave: () => ["saw", "square", "tri", "sine"][Math.round(params.wave * 3)],
+    wave: () => ["saw", "sqr", "tri", "sin"][Math.round(params.wave * 3)],
   };
+  const NS = "http://www.w3.org/2000/svg";
+  function scale(dial, steps) {
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 72 72");
+    const n = steps || 10;
+    for (let i = 0; i <= n; i++) {
+      const a = (-135 + i * 270 / n) * Math.PI / 180, major = steps || i % 5 === 0;
+      const r1 = major ? 30 : 31.5, r2 = 35;
+      const l = document.createElementNS(NS, "line");
+      l.setAttribute("x1", 36 + Math.sin(a) * r1); l.setAttribute("y1", 36 - Math.cos(a) * r1);
+      l.setAttribute("x2", 36 + Math.sin(a) * r2); l.setAttribute("y2", 36 - Math.cos(a) * r2);
+      if (major) l.setAttribute("class", "major");
+      svg.appendChild(l);
+    }
+    dial.prepend(svg);
+  }
   function bindEncoder(id, key, steps) {
     const el = document.getElementById(id), cap = el.querySelector(".cap"), v = el.querySelector("[data-v]");
+    scale(el.querySelector(".dial"), steps);
     const draw = () => {
       cap.style.setProperty("--a", (-135 + params[key] * 270) + "deg");
       v.textContent = fmt[key]();
@@ -654,16 +658,15 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       if (steps) x = Math.round(x * steps) / steps;
       params[key] = x; draw(); applyParams();
     };
-    let startY = 0, startV = 0, acc = 0;
+    let startY = 0, startV = 0;
     el.addEventListener("pointerdown", e => {
       e.preventDefault(); ensureAudio();
       el.setPointerCapture(e.pointerId);
-      startY = e.clientY; startV = params[key]; acc = startV;
+      startY = e.clientY; startV = params[key];
     });
     el.addEventListener("pointermove", e => {
       if (!el.hasPointerCapture(e.pointerId)) return;
-      acc = startV + (startY - e.clientY) / 180;
-      set(acc);
+      set(startV + (startY - e.clientY) / 180);
     });
     el.addEventListener("keydown", e => {
       const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
@@ -687,10 +690,13 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     if (canvas.width !== w * dpr || canvas.height !== h * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
     g2.setTransform(dpr, 0, 0, dpr, 0, 0);
     g2.clearRect(0, 0, w, h);
-    g2.lineWidth = 2.5; g2.lineJoin = g2.lineCap = "round";
-    g2.strokeStyle = "#fff";
+    // graticule
+    g2.fillStyle = "#2A2A28";
+    for (let x = 0; x <= 10; x++) for (let y = 1; y < 4; y++) g2.fillRect(Math.round(x * (w - 1) / 10), Math.round(y * h / 4), 1, 1);
+    g2.lineWidth = 1.5; g2.lineJoin = g2.lineCap = "round";
+    g2.strokeStyle = "#F0EFEA";
     g2.beginPath();
-    if (analyser && voices.size + held.size >= 0) {
+    if (analyser) {
       buf = buf || new Float32Array(analyser.fftSize);
       analyser.getFloatTimeDomainData(buf);
       let start = 0; // trigger on a rising zero crossing for a stable picture
