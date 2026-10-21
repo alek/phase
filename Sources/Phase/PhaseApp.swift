@@ -4,6 +4,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set once the app starts quitting, before its windows close.
+    static var isTerminating = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        AppDelegate.isTerminating = true
+        return .terminateNow
+    }
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Single-window app: ignore AppKit's persisted UI state, which can record a session that
         // ended with the window closed and then relaunch with no window at all.
@@ -13,11 +21,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        // Dev aid: PHASE_SNAPSHOT=/path/out.png writes a PNG of the main window every 2 s.
+        // Dev aid: PHASE_SNAPSHOT=/path/out.png writes a PNG of the main window (or the window titled
+        // PHASE_SNAPSHOT_WINDOW) every 2 s.
         if let path = ProcessInfo.processInfo.environment["PHASE_SNAPSHOT"] {
             Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-                guard let view = NSApp.windows.filter({ $0.isVisible && $0.contentView != nil })
-                        .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })?.contentView,
+                let windows = NSApp.windows.filter { $0.isVisible && $0.contentView != nil }
+                let titled = ProcessInfo.processInfo.environment["PHASE_SNAPSHOT_WINDOW"].flatMap { t in windows.first { $0.title == t } }
+                guard let view = (titled ?? windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }))?.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
@@ -41,23 +51,29 @@ final class AppModel: ObservableObject {
     @Published var editorTab: EditorTab = .notes
     @Published var exportMessage: String?
     let typing = MusicalTyping()
+    let claude: ClaudeSession
 
     init() {
         studio = Studio()
         dispatcher = MCPDispatcher(studio: studio)
         server = MCPHTTPServer(port: PhaseInfo.port, dispatcher: dispatcher)
+        claude = ClaudeSession(endpoint: "http://127.0.0.1:\(server.port)/mcp")
         server.onState = { [weak self] s in self?.serverState = s }
         server.start()
         installKeyMonitor()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.claude.stop() }
+        }
         if let t = ProcessInfo.processInfo.environment["PHASE_TAB"], let tab = EditorTab(rawValue: t) { editorTab = tab }
     }
 
     /// Space / Return / Delete act on the transport and clips, and letter keys play the selected
-    /// track (musical typing), unless a text field has focus.
+    /// track (musical typing), unless a text field has focus or the Claude window is in front.
     private func installKeyMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self else { return event }
             if NSApp.keyWindow?.firstResponder is NSText { return event }
+            if let w = claude.window, NSApp.keyWindow === w { return event }
             if event.type == .keyUp {
                 return typing.keyUp(event.keyCode, studio: studio) ? nil : event
             }
@@ -157,8 +173,9 @@ struct PhaseApp: App {
                 .environmentObject(model.studio)
                 .environmentObject(model.studio.live)
                 .environmentObject(model.typing)
-                .frame(minWidth: 1100, minHeight: 720)
+                .frame(minWidth: 860, minHeight: 600)
                 .preferredColorScheme(scheme)
+                .modifier(ReopenClaude())
         }
         .windowStyle(.hiddenTitleBar)
         // Single-window app: always present the studio at launch rather than restoring a
@@ -194,6 +211,11 @@ struct PhaseApp: App {
                 Divider()
                 Button("All Notes Off") { model.studio.panic() }.keyboardShortcut(".", modifiers: [.command])
             }
+            CommandGroup(before: .windowList) {
+                OpenClaudeButton()
+                Button("Arrange Studio and Claude") { model.claude.arrange() }.keyboardShortcut("k", modifiers: [.command, .option])
+                Divider()
+            }
             CommandMenu("Track") {
                 Button("Add Track") { _ = try? model.studio.addTrack(preset: "Init Saw") }.keyboardShortcut("t", modifiers: [.command, .shift])
                 Button("Unmute All") { model.studio.unmuteAll() }.keyboardShortcut("u", modifiers: [.command, .option])
@@ -205,6 +227,36 @@ struct PhaseApp: App {
                     if let id = model.studio.selectedClipID { _ = try? model.studio.duplicateClip(id) }
                 }.keyboardShortcut("d")
             }
+        }
+
+        Window("Claude", id: ClaudeSession.windowID) {
+            ClaudeWindow()
+                .environmentObject(model)
+                .environmentObject(model.studio)
+                .environmentObject(model.claude)
+                .frame(minWidth: 420, minHeight: 360)
+                .preferredColorScheme(.dark) // the terminal is always dark
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 560, height: 860)
+        .defaultPosition(.trailing)
+        .restorationBehavior(.disabled)
+    }
+}
+
+struct OpenClaudeButton: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Button("Claude") { openWindow(id: ClaudeSession.windowID) }.keyboardShortcut("k")
+    }
+}
+
+/// Reopens the Claude window at launch if it was open when the app last quit.
+private struct ReopenClaude: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+    func body(content: Content) -> some View {
+        content.onAppear {
+            if UserDefaults.standard.bool(forKey: ClaudeSession.openKey) { openWindow(id: ClaudeSession.windowID) }
         }
     }
 }

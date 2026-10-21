@@ -4,15 +4,35 @@ import SwiftUI
 
 struct AgentPanel: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     status
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Claude, built in").font(Theme.title(12)).foregroundStyle(Theme.ink)
+                            Text("Opens Claude Code in its own window, already connected to this studio.")
+                                .font(Theme.label(11)).foregroundStyle(Theme.ink2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button { openWindow(id: ClaudeSession.windowID) } label: {
+                            Text("Open Claude  ⌘K")
+                                .font(Theme.title(12)).foregroundStyle(Theme.onInk)
+                                .padding(.horizontal, 14).frame(height: 30)
+                                .background(Capsule().fill(Theme.ink))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.line, lineWidth: 1))
                     setupBlock(
-                        title: "Claude Code",
-                        detail: "Run once in a terminal, then start a new session.",
+                        title: "Claude Code in your own terminal",
+                        detail: "Run once, then start a new session.",
                         code: "claude mcp add --transport http --scope user phase \(model.endpoint)")
                     setupBlock(
                         title: "Claude Desktop and stdio clients",

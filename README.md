@@ -7,6 +7,7 @@ A native macOS synthesizer studio you can compose in by hand or hand over entire
 - **Effects** on every track and the master bus: drive, bitcrush, chorus, phaser, tempo-synced delay, reverb, 3-band EQ, compressor, autofilter. A safety limiter sits on the master.
 - **Composition**: an arrangement timeline with clips, a piano roll, a loop region, undo/redo, save/open (JSON), and 24-bit WAV export.
 - **MIDI out per track**: send any track's notes to a hardware synth, interface, IAC bus or another app on its own channel (sample-timed, latency-compensated), with or without the internal synth. Phase also publishes a "Phase Virtual Out" port so a DAW can record it. Mute and solo apply to MIDI as well.
+- **Click to cue**: click the ruler or any empty spot on a track lane to move the playhead; Play starts from there.
 - **Play live**: a connected MIDI keyboard plays the selected track. Without one, the computer keyboard does (A–' for white keys, W E T Y U O P for black keys, Z/X to shift octaves, C/V for velocity), and held notes light up on the on-screen keyboard and the piano roll.
 - **MCP server built in**: 34 tools give an agent full control, from sound design through arrangement to mixing and export.
 
@@ -27,7 +28,9 @@ swift test -c release           # DSP, model and end-to-end MCP tests
 
 ## Connect an agent
 
-Phase serves MCP over Streamable HTTP on `http://127.0.0.1:7341/mcp` (loopback only) while it is running.
+**Built in:** press ⌘K (or click "claude" in the transport bar) to open Claude Code in a second window, tiled beside the studio by the golden ratio (⌥⌘K re-tiles). It runs your installed `claude` CLI with your existing login in `~/Documents/Phase`, already connected to this studio's MCP server with the Phase tools pre-approved. Closing the window keeps the session; "Resume" continues the last conversation and "New" starts fresh.
+
+**Your own terminal:** Phase serves MCP over Streamable HTTP on `http://127.0.0.1:7341/mcp` (loopback only) while it is running.
 
 **Claude Code**
 

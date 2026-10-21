@@ -413,7 +413,12 @@ struct TrackLane: View {
                 studio.addClip(track: index, start: start, length: bpb * 4)
                 model.editorTab = .notes
             })
-            .simultaneousGesture(TapGesture().onEnded { studio.selectedTrackID = track.id })
+            .simultaneousGesture(SpatialTapGesture().onEnded { e in
+                // A click on empty space selects the track and moves the playhead there (16th grid),
+                // so the next Play starts from that point.
+                studio.selectedTrackID = track.id
+                studio.seek(max(0, (e.location.x / ppb * 4).rounded() / 4))
+            })
 
             ForEach(track.clips) { clip in
                 ClipView(clip: clip, track: track, trackIndex: index, ppb: ppb)
@@ -422,7 +427,7 @@ struct TrackLane: View {
         .frame(height: rowHeight)
         .background(Theme.surface.opacity(studio.selectedTrackID == track.id ? 1 : 0.55))
         .overlay(alignment: .bottom) { Hairline() }
-        .help("Double-click empty space to create a clip")
+        .help("Click to move the playhead; double-click empty space to create a clip")
     }
 }
 

@@ -6,10 +6,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION=1.0.0
-ARCHS=(--arch arm64 --arch x86_64)
-swift build -c release "${ARCHS[@]}" --product Phase
-swift build -c release "${ARCHS[@]}" --product phase-mcp
-BIN=$(swift build -c release "${ARCHS[@]}" --show-bin-path)
+# One build per architecture, merged with lipo. (`--arch a --arch b` switches SwiftPM to the
+# Xcode build system, which can't resolve SwiftTerm's build-tool plugin.)
+BIN=build/universal
+mkdir -p "$BIN"
+for arch in arm64 x86_64; do
+  swift build -c release --triple $arch-apple-macosx15.0
+done
+for product in Phase phase-mcp; do
+  lipo -create "$(swift build -c release --triple arm64-apple-macosx15.0 --show-bin-path)/$product" \
+               "$(swift build -c release --triple x86_64-apple-macosx15.0 --show-bin-path)/$product" \
+               -output "$BIN/$product"
+done
 
 APP=build/Phase.app
 rm -rf "$APP"

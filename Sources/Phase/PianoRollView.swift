@@ -85,8 +85,8 @@ struct PianoRoll: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 18) {
-            Text(clip.name).font(Theme.title(13)).foregroundStyle(Theme.ink)
+        HStack(spacing: 14) {
+            Text(clip.name).font(Theme.title(13)).foregroundStyle(Theme.ink).lineLimit(1)
             labeled("length") {
                 DragNumber(value: clip.length, range: 1...512, step: 1, format: "%.0f beats", font: Theme.value(12)) { v in
                     try? studio.updateClip(clip.id, coalesce: "len-\(clip.id)") { $0.length = v }
@@ -102,6 +102,7 @@ struct PianoRoll: View {
                 default: return "1/16t"
                 }
             }) { grid = $0 }
+            .fixedSize()
             labeled("velocity") {
                 BarFader(value: newVelocity, mapping: ValueMapping(min: 0.1, max: 1, log: false), height: 12) { newVelocity = $0 }
                     .frame(width: 70)
@@ -116,10 +117,13 @@ struct PianoRoll: View {
                     .background(Capsule().fill(Theme.inset))
             }
             .buttonStyle(.plain)
-            Spacer()
+            .fixedSize()
+            Spacer(minLength: 0)
+            // The hint gives way first when the window is narrow.
             Text("Click to add, drag to move or resize, click a note to delete")
                 .font(Theme.label(11)).foregroundStyle(Theme.ink3)
                 .lineLimit(1)
+                .layoutPriority(-1)
             BarFader(value: ppb, mapping: ValueMapping(min: 16, max: 240, log: true), defaultValue: 64, height: 12) { ppb = $0 }
                 .frame(width: 80)
                 .help("Zoom")
@@ -130,7 +134,7 @@ struct PianoRoll: View {
 
     private func labeled<C: View>(_ label: String, @ViewBuilder _ c: () -> C) -> some View {
         HStack(spacing: 6) {
-            Text(label).font(Theme.label(11)).foregroundStyle(Theme.ink3)
+            Text(label).font(Theme.label(11)).foregroundStyle(Theme.ink3).fixedSize()
             c()
         }
     }

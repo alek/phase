@@ -7,11 +7,12 @@ struct TransportBar: View {
     @EnvironmentObject var live: LiveState
 
     var body: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 16) {
             Text("phase")
                 .font(.system(size: 16, weight: .semibold))
                 .tracking(-0.3)
                 .foregroundStyle(Theme.ink)
+                .fixedSize()
                 .padding(.leading, 80) // clear the traffic lights
 
             HStack(spacing: 8) {
@@ -25,10 +26,11 @@ struct TransportBar: View {
                 PillToggle(title: "loop", on: studio.project.loopEnabled, onColor: Theme.accent, onText: .white) {
                     studio.setLoop(enabled: !studio.project.loopEnabled)
                 }
+                .fixedSize()
                 .help("Loop between the markers on the ruler (⌘L)")
             }
 
-            PositionDisplay()
+            PositionDisplay().fixedSize()
 
             HStack(alignment: .firstTextBaseline, spacing: 18) {
                 field("bpm") {
@@ -55,8 +57,10 @@ struct TransportBar: View {
                 Text(msg).font(Theme.label(11)).foregroundStyle(Theme.ink2)
             }
 
+            // The scope shrinks first when the window is narrow.
             Scope(samples: live.scope)
-                .frame(width: 120, height: 26)
+                .frame(minWidth: 0, maxWidth: 120, minHeight: 26, maxHeight: 26)
+                .layoutPriority(-1)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -69,9 +73,10 @@ struct TransportBar: View {
                 }
                 LevelMeter(level: live.masterLevel).frame(height: 3)
             }
-            .frame(width: 130)
+            .frame(width: 116)
 
             MCPStatusPill()
+                .fixedSize()
                 .padding(.trailing, 14)
         }
         .frame(height: 64)
@@ -147,17 +152,18 @@ struct Scope: View {
 struct MCPStatusPill: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var studio: Studio
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let (color, text): (Color, String) = {
             switch model.serverState {
-            case .starting: return (Theme.grey, "agent")
-            case .listening: return (Theme.green, "agent")
+            case .starting: return (Theme.grey, "claude")
+            case .listening: return (Theme.green, "claude")
             case .failed: return (Theme.red, "agent offline")
             }
         }()
         let recent = studio.activity.last.map { Date().timeIntervalSince($0.date) < 2 } ?? false
-        Button { model.editorTab = .agent } label: {
+        Button { openWindow(id: ClaudeSession.windowID) } label: {
             HStack(spacing: 7) {
                 Circle().fill(recent ? Theme.accent : color).frame(width: 7, height: 7)
                 Text(text).font(Theme.label(12)).foregroundStyle(Theme.ink)
@@ -167,6 +173,6 @@ struct MCPStatusPill: View {
             .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .help("MCP server for AI agents. Click for setup and activity.")
+        .help("Open Claude in a window beside the studio (⌘K). Setup for other agents is in the Agent tab.")
     }
 }
