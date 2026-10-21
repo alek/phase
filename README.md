@@ -15,10 +15,15 @@ A native macOS synthesizer studio you can compose in by hand or hand over entire
 Requires macOS 15+ and Xcode 16+ (Swift 6 toolchain).
 
 ```sh
-scripts/build-app.sh            # → build/Phase.app
+scripts/build-app.sh            # → build/Phase.app (universal: arm64 + x86_64)
 scripts/build-app.sh --install  # also copies it to /Applications
+scripts/build-app.sh --dist     # also packages build/dist/Phase-<version>.dmg and .zip
 swift test -c release           # DSP, model and end-to-end MCP tests
 ```
+
+## Website
+
+`site/` is the landing page served at https://phase.bleep.live, with the download bundles from `build/dist`. `scripts/deploy-site.sh --build` rebuilds the bundles and rsyncs everything to the server. The first time, it uploads `scripts/server/setup-phase-site.sh`, which has to be run once on the server with sudo to create the nginx site and certificate.
 
 ## Connect an agent
 

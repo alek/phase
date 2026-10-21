@@ -1,8 +1,16 @@
-// Renders the Phase app icon (phosphor waveform on an anodized graphite tile) into an .iconset.
+// Renders the Phase app icon (flat: aluminum tile, orange encoder, ink waveform) into an .iconset.
+// Usage: swift scripts/make-icon.swift <out.iconset> [preview.png]
 import AppKit
 
 let out = CommandLine.arguments[1]
 try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+
+func rgb(_ hex: UInt32) -> CGColor {
+    CGColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+}
+
+let aluminum = rgb(0xE4E4E0), ink = rgb(0x1A1A1A), orange = rgb(0xFF6A13)
+let blue = rgb(0x2F6BFF), green = rgb(0x1DB46A), grey = rgb(0xB9B9B4)
 
 func render(_ px: Int) -> Data {
     let s = CGFloat(px)
@@ -12,51 +20,61 @@ func render(_ px: Int) -> Data {
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let ctx = NSGraphicsContext.current!.cgContext
 
-    let inset = s * 0.1
+    // Tile on the macOS icon grid (824/1024), no gradients or gloss.
+    let inset = s * 0.0977
     let tile = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-    let path = CGPath(roundedRect: tile, cornerWidth: tile.width * 0.225, cornerHeight: tile.width * 0.225, transform: nil)
+    let w = tile.width
+    let path = CGPath(roundedRect: tile, cornerWidth: w * 0.225, cornerHeight: w * 0.225, transform: nil)
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.01), blur: s * 0.03, color: NSColor.black.withAlphaComponent(0.5).cgColor)
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.008), blur: s * 0.02, color: CGColor(gray: 0, alpha: 0.28))
     ctx.addPath(path)
-    ctx.setFillColor(NSColor(red: 0.106, green: 0.125, blue: 0.153, alpha: 1).cgColor)
+    ctx.setFillColor(aluminum)
     ctx.fillPath()
     ctx.restoreGState()
 
     ctx.saveGState()
     ctx.addPath(path); ctx.clip()
-    let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                          colors: [NSColor(red: 0.18, green: 0.21, blue: 0.25, alpha: 1).cgColor,
-                                   NSColor(red: 0.09, green: 0.11, blue: 0.13, alpha: 1).cgColor] as CFArray, locations: [0, 1])!
-    ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: tile.maxY), end: CGPoint(x: 0, y: tile.minY), options: [])
 
-    // LCD well
-    let well = tile.insetBy(dx: tile.width * 0.12, dy: tile.height * 0.24)
-    ctx.addPath(CGPath(roundedRect: well, cornerWidth: well.height * 0.14, cornerHeight: well.height * 0.14, transform: nil))
-    ctx.setFillColor(NSColor(red: 0.07, green: 0.055, blue: 0.03, alpha: 1).cgColor)
-    ctx.fillPath()
+    // Ink display strip along the bottom with a single white sine.
+    let strip = CGRect(x: tile.minX, y: tile.minY, width: w, height: w * 0.36)
+    ctx.setFillColor(ink)
+    ctx.fill(strip)
+    let wave = CGMutablePath()
+    let steps = 240
+    for i in 0...steps {
+        let t = CGFloat(i) / CGFloat(steps)
+        let x = strip.minX + w * 0.14 + w * 0.72 * t
+        let y = strip.midY + strip.height * 0.26 * sin(t * .pi * 4)
+        i == 0 ? wave.move(to: CGPoint(x: x, y: y)) : wave.addLine(to: CGPoint(x: x, y: y))
+    }
+    ctx.addPath(wave)
+    ctx.setStrokeColor(CGColor(gray: 1, alpha: 1))
+    ctx.setLineWidth(max(1, w * 0.035))
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
+    ctx.strokePath()
 
-    // Two waves slightly out of phase
-    let amber = NSColor(red: 1, green: 0.71, blue: 0.28, alpha: 1)
-    for (phase, alpha, width) in [(0.9, 0.35, 0.018), (0.0, 1.0, 0.03)] {
-        let wave = CGMutablePath()
-        let steps = 200
-        for i in 0...steps {
-            let t = CGFloat(i) / CGFloat(steps)
-            let x = well.minX + well.width * 0.08 + well.width * 0.84 * t
-            let env = sin(t * .pi)
-            let y = well.midY + well.height * 0.32 * env * sin(t * .pi * 4 + CGFloat(phase))
-            i == 0 ? wave.move(to: CGPoint(x: x, y: y)) : wave.addLine(to: CGPoint(x: x, y: y))
-        }
-        ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: s * 0.025, color: amber.withAlphaComponent(0.8 * alpha).cgColor)
-        ctx.addPath(wave)
-        ctx.setStrokeColor(amber.withAlphaComponent(alpha).cgColor)
-        ctx.setLineWidth(s * CGFloat(width))
-        ctx.setLineCap(.round)
-        ctx.strokePath()
-        ctx.restoreGState()
+    // Big orange encoder with an ink pointer.
+    let r = w * 0.2
+    let c = CGPoint(x: tile.minX + w * 0.34, y: tile.minY + w * 0.66)
+    ctx.setFillColor(orange)
+    ctx.fillEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+    let a = CGFloat.pi * 0.25 + .pi / 2 // pointing up-left, like a dial at ~10 o'clock
+    ctx.setStrokeColor(ink)
+    ctx.setLineWidth(max(1, w * 0.04))
+    ctx.move(to: CGPoint(x: c.x + cos(a) * r * 0.2, y: c.y + sin(a) * r * 0.2))
+    ctx.addLine(to: CGPoint(x: c.x + cos(a) * r * 0.78, y: c.y + sin(a) * r * 0.78))
+    ctx.strokePath()
+
+    // Three small encoders stacked on the right: blue, green, grey.
+    let sr = w * 0.062
+    for (i, col) in [blue, green, grey].enumerated() {
+        let p = CGPoint(x: tile.minX + w * 0.76, y: tile.minY + w * 0.84 - CGFloat(i) * w * 0.18)
+        ctx.setFillColor(col)
+        ctx.fillEllipse(in: CGRect(x: p.x - sr, y: p.y - sr, width: sr * 2, height: sr * 2))
     }
     ctx.restoreGState()
+
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
 }
@@ -64,4 +82,7 @@ func render(_ px: Int) -> Data {
 for size in [16, 32, 128, 256, 512] {
     try! render(size).write(to: URL(fileURLWithPath: "\(out)/icon_\(size)x\(size).png"))
     try! render(size * 2).write(to: URL(fileURLWithPath: "\(out)/icon_\(size)x\(size)@2x.png"))
+}
+if CommandLine.arguments.count > 2 {
+    try! render(1024).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
 }
