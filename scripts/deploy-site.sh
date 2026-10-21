@@ -13,7 +13,7 @@ mkdir -p site/download
 rsync -a --delete build/dist/ site/download/
 
 if ssh "${HOST}" "test -w $ROOT"; then
-  rsync -avz --delete --chmod=D755,F644 --exclude '.DS_Store' site/ "${HOST}:$ROOT/"
+  rsync -avz --delete --exclude '.DS_Store' site/ "${HOST}:$ROOT/"
   echo "Deployed to https://phase.bleep.live"
 else
   rsync -avz --delete --exclude '.DS_Store' site/ "${HOST}:phase-site/"
