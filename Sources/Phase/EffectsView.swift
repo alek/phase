@@ -6,14 +6,22 @@ import SwiftUI
 
 struct EffectsView: View {
     @EnvironmentObject var studio: Studio
+    /// A bus being edited instead of the selected track.
+    @State private var selectedBus: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            ChainList()
+            ChainList(selectedBus: $selectedBus)
             Hairline(vertical: true)
-            if let i = studio.selectedTrackIndex {
+            if let id = selectedBus, let bus = studio.project.busList.first(where: { $0.id == id }) {
+                VStack(spacing: 0) {
+                    BusControls(bus: bus)
+                    Hairline()
+                    EffectChain(title: bus.name, subtitle: "bus inserts", target: .bus(bus.id), slots: bus.effects)
+                }
+            } else if let i = studio.selectedTrackIndex {
                 let t = studio.project.tracks[i]
-                EffectChain(title: t.name, subtitle: "track inserts", target: i, slots: t.effects)
+                EffectChain(title: t.name, subtitle: "track inserts", target: .track(i), slots: t.effects)
             } else {
                 Text("Select a track").font(Theme.label(12)).foregroundStyle(Theme.ink2).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -21,11 +29,15 @@ struct EffectsView: View {
             VStack(spacing: 0) {
                 MasteringPanel()
                 Hairline()
-                EffectChain(title: "Master", subtitle: "bus", target: nil, slots: studio.project.masterEffects)
+                EffectChain(title: "Master", subtitle: "bus", target: .master, slots: studio.project.masterEffects)
             }
             .frame(width: 400)
         }
         .background(Theme.body)
+        .onValueChange(of: studio.project.busList.count) { _ in
+            // Dev aid: PHASE_EFFECTS_BUS=1 shows a bus as soon as there is one (for screenshots).
+            if ProcessInfo.processInfo.environment["PHASE_EFFECTS_BUS"] != nil { selectedBus = studio.project.busList.first?.id }
+        }
     }
 }
 
@@ -33,7 +45,7 @@ struct EffectChain: View {
     @EnvironmentObject var studio: Studio
     let title: String
     let subtitle: String
-    let target: Int?
+    let target: EffectTarget
     let slots: [EffectSlot]
 
     var body: some View {
@@ -78,6 +90,7 @@ struct EffectChain: View {
 /// Every track's chain at a glance: click one to edit it beside the list.
 struct ChainList: View {
     @EnvironmentObject var studio: Studio
+    @Binding var selectedBus: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -86,12 +99,135 @@ struct ChainList: View {
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
                     ForEach(Array(studio.project.tracks.enumerated()), id: \.element.id) { i, t in
-                        ChainRow(track: t, index: i, selected: studio.selectedTrackID == t.id)
+                        ChainRow(track: t, index: i, selected: selectedBus == nil && studio.selectedTrackID == t.id) { selectedBus = nil }
+                    }
+                    HStack {
+                        Text("buses").font(Theme.label(11)).foregroundStyle(Theme.ink3)
+                        Spacer()
+                        Menu {
+                            Button("Empty Bus") { selectedBus = studio.addBus() }
+                            if let i = studio.selectedTrackIndex {
+                                Button("Bus from \(studio.project.tracks[i].name)") { selectedBus = studio.addBus(tracks: [i]) }
+                                Button("Glitch Bus from \(studio.project.tracks[i].name)") {
+                                    selectedBus = try? studio.glitchSubmix(tracks: [i]).bus
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "plus").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.ink2)
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("Add a submix bus: route tracks into it to process them together")
+                    }
+                    .padding(.horizontal, 14).padding(.top, 16).padding(.bottom, 6)
+                    if studio.project.busList.isEmpty {
+                        Text("Route tracks into a bus to process them together, e.g. glitch a group while the rest stays clean.")
+                            .font(Theme.label(10)).foregroundStyle(Theme.ink3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 14).padding(.bottom, 10)
+                    }
+                    ForEach(studio.project.busList) { b in
+                        BusRow(bus: b, selected: selectedBus == b.id) { selectedBus = b.id }
                     }
                 }
             }
         }
         .frame(width: 190)
+        .onValueChange(of: studio.selectedTrackID) { _ in selectedBus = nil }
+    }
+}
+
+private struct BusRow: View {
+    @EnvironmentObject var studio: Studio
+    let bus: Bus
+    let selected: Bool
+    let select: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let color = Theme.track(bus.colorIndex)
+        let members = studio.project.members(of: bus.id)
+        HStack(alignment: .top, spacing: 8) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 8, height: 8).padding(.top, 4)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(bus.name).font(Theme.title(12)).foregroundStyle(bus.mute ? Theme.ink3 : Theme.ink).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(bus.effects.isEmpty ? "–" : "\(bus.effects.count)").font(Theme.value(10)).foregroundStyle(Theme.ink3)
+                }
+                Text(members.isEmpty ? "no tracks" : "← " + members.map(\.name).joined(separator: ", "))
+                    .font(Theme.label(10)).foregroundStyle(Theme.ink2).lineLimit(2)
+                if !bus.effects.isEmpty {
+                    Text(bus.effects.map(\.title).joined(separator: " · ")).font(Theme.label(10)).foregroundStyle(Theme.ink3).lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? Theme.surface : (hovering ? Theme.hover : Color.clear))
+        .overlay(alignment: .leading) { if selected { Rectangle().fill(color).frame(width: 2) } }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { select() }
+        .contextMenu {
+            Menu("Add Effect") { AddEffectMenuItems(target: .bus(bus.id)) }
+            Divider()
+            Button("Delete Bus", role: .destructive) { studio.removeBus(bus.id) }
+        }
+    }
+}
+
+/// A bus's level, pan, mute and the tracks routed into it.
+struct BusControls: View {
+    @EnvironmentObject var studio: Studio
+    @EnvironmentObject var live: LiveState
+    let bus: Bus
+    @State private var name = ""
+
+    var body: some View {
+        let tracks = studio.project.tracks
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                TextField("Bus name", text: $name)
+                    .textFieldStyle(.plain).font(Theme.title(13)).foregroundStyle(Theme.ink)
+                    .frame(maxWidth: 160)
+                    .onSubmit { let n = name.trimmingCharacters(in: .whitespaces); if !n.isEmpty { studio.updateBus(bus.id) { $0.name = n } } }
+                RoundToggle(title: "M", on: bus.mute) { studio.updateBus(bus.id) { $0.mute.toggle() } }.help("Mute the bus")
+                VStack(spacing: 3) {
+                    BarFader(value: bus.volumeDb, mapping: ValueMapping(min: -48, max: 12, log: false), defaultValue: 0, height: 12) { v in
+                        studio.updateBus(bus.id, coalesce: "busvol-\(bus.id)") { $0.volumeDb = v }
+                    }
+                    LevelMeter(level: live.busLevels[bus.id] ?? 0).frame(height: 2)
+                }
+                .frame(maxWidth: 160)
+                .help(String(format: "Bus level %+.1f dB", bus.volumeDb))
+                Text(String(format: "%+.0f", bus.volumeDb)).font(Theme.value(10)).foregroundStyle(Theme.ink2).frame(width: 24, alignment: .trailing)
+                Knob(label: "pan", value: bus.pan, mapping: ValueMapping(min: -1, max: 1, log: false), defaultValue: 0,
+                     color: Theme.grey, size: 22, showsLabel: false) { v in studio.updateBus(bus.id, coalesce: "buspan-\(bus.id)") { $0.pan = v } }
+                Spacer(minLength: 0)
+            }
+            // Which tracks play into the bus: click to route a track in or back to the master.
+            FlowStack(spacing: 6, minWidth: 90) {
+                ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
+                    let on = t.output == bus.id
+                    Button { studio.route(track: i, to: on ? nil : bus.id) } label: {
+                        HStack(spacing: 5) {
+                            Circle().fill(Theme.track(t.colorIndex)).frame(width: 6, height: 6)
+                            Text(t.name).font(Theme.label(11)).lineLimit(1)
+                        }
+                        .foregroundStyle(on ? Theme.ink : Theme.ink3)
+                        .padding(.horizontal, 9).frame(height: 22)
+                        .background(Capsule().fill(on ? Theme.surface : Color.clear))
+                        .overlay(Capsule().stroke(on ? Theme.ink2 : Theme.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help(on ? "\(t.name) plays into \(bus.name). Click to send it back to the master." :
+                          t.output != nil ? "\(t.name) plays into another bus. Click to move it here." : "Click to route \(t.name) into \(bus.name)")
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .onAppear { name = bus.name }
+        .onValueChange(of: bus.id) { _ in name = bus.name }
     }
 }
 
@@ -100,6 +236,7 @@ private struct ChainRow: View {
     let track: Track
     let index: Int
     let selected: Bool
+    let picked: () -> Void
     @State private var hovering = false
 
     var body: some View {
@@ -124,9 +261,9 @@ private struct ChainRow: View {
         .overlay(alignment: .leading) { if selected { Rectangle().fill(color).frame(width: 2) } }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture { studio.selectedTrackID = track.id }
+        .onTapGesture { studio.selectedTrackID = track.id; picked() }
         .contextMenu {
-            Menu("Add Effect") { AddEffectMenuItems(target: index) }
+            Menu("Add Effect") { AddEffectMenuItems(target: .track(index)) }
         }
     }
 }
@@ -134,13 +271,13 @@ private struct ChainRow: View {
 /// The effect catalogue by family, then Audio Unit plug-ins, adding to a track (or the master).
 struct AddEffectMenuItems: View {
     @EnvironmentObject var studio: Studio
-    let target: Int?
+    let target: EffectTarget
 
     var body: some View {
         ForEach(EffectCatalog.families, id: \.name) { family in
             Section(family.name) {
                 ForEach(family.kinds, id: \.self) { k in
-                    Button("\(EffectCatalog.title(k)): \(EffectCatalog.summary(k))") { _ = try? studio.addEffect(track: target, kind: k) }
+                    Button("\(EffectCatalog.title(k)): \(EffectCatalog.summary(k))") { _ = try? studio.addEffect(target, kind: k) }
                 }
             }
         }
@@ -256,7 +393,7 @@ private struct BalancedRows: Layout {
 
 struct EffectCard: View {
     @EnvironmentObject var studio: Studio
-    let target: Int?
+    let target: EffectTarget
     let index: Int
     let count: Int
     let slot: EffectSlot
@@ -269,13 +406,13 @@ struct EffectCard: View {
                 Circle().fill(slot.enabled ? color : Theme.grey).frame(width: 7, height: 7)
                 Text(slot.title).font(Theme.title(12)).foregroundStyle(slot.enabled ? Theme.ink : Theme.ink3).lineLimit(1)
                 PillToggle(title: slot.enabled ? "on" : "bypassed", on: slot.enabled, onColor: Theme.ink) {
-                    try? studio.updateEffect(track: target, index: index, enabled: !slot.enabled)
+                    try? studio.updateEffect(target, index: index, enabled: !slot.enabled)
                 }
                 .fixedSize()
                 Spacer(minLength: 8)
-                iconButton("chevron.left", disabled: index == 0) { studio.moveEffect(track: target, index: index, by: -1) }
-                iconButton("chevron.right", disabled: index == count - 1) { studio.moveEffect(track: target, index: index, by: 1) }
-                iconButton("xmark", disabled: false) { studio.removeEffect(track: target, index: index) }
+                iconButton("chevron.left", disabled: index == 0) { studio.moveEffect(target, index: index, by: -1) }
+                iconButton("chevron.right", disabled: index == count - 1) { studio.moveEffect(target, index: index, by: 1) }
+                iconButton("xmark", disabled: false) { studio.removeEffect(target, index: index) }
             }
             if slot.kind == .plugin {
                 PluginBody(slot: slot)
@@ -287,7 +424,7 @@ struct EffectCard: View {
                 ForEach(specs, id: \.name) { spec in
                     Knob(label: spec.label, value: slot.value(spec.name), mapping: ValueMapping(min: spec.min, max: spec.max, log: spec.log),
                          unit: spec.unit, defaultValue: spec.defaultValue, color: slot.enabled ? color : Theme.grey) { v in
-                        try? studio.updateEffect(track: target, index: index, params: [spec.name: v], coalesce: "\(slot.id)-\(spec.name)")
+                        try? studio.updateEffect(target, index: index, params: [spec.name: v], coalesce: "\(slot.id)-\(spec.name)")
                     }
                     .help(spec.help.isEmpty ? spec.label : spec.help)
                 }
@@ -316,7 +453,7 @@ func effectColor(_ k: EffectKind) -> Color {
     case .eq, .parametric, .exciter, .autofilter, .width: return Theme.green
     case .drive, .bitcrush, .tape, .compressor, .glue, .multiband, .deesser, .transient, .gate, .clipper, .limiter: return Theme.orange
     case .utility: return Theme.ink2
-    case .plugin: return Theme.accent
+    case .plugin, .glitch: return Theme.accent
     }
 }
 
@@ -410,7 +547,7 @@ struct MasteringPanel: View {
 /// Audio Unit effects installed on this Mac, by manufacturer.
 struct PluginMenu: View {
     @EnvironmentObject var studio: Studio
-    let target: Int?
+    let target: EffectTarget
 
     var body: some View {
         let all = PluginHost.available()
@@ -421,7 +558,7 @@ struct PluginMenu: View {
                 Menu(maker) {
                     ForEach(list) { p in
                         Button(p.name) {
-                            let id = studio.addPlugin(track: target, p)
+                            let id = studio.addPlugin(target, p)
                             PluginWindows.shared.open(slot: id, title: p.name, studio: studio, delay: true)
                         }
                     }

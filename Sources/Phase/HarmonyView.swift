@@ -103,16 +103,19 @@ final class HarmonyModel: ObservableObject {
         let track = instrument(studio)?.track
         syncedTrackID = studio.selectedTrackID
         pinned = false
-        trackKey = track.flatMap(Self.key(of:))
         weights = HS.pitchWeights(in: studio.project, around: beat)
-        // The track's chart, when Claude wrote one, says what the part plays over.
-        let mark = track?.chart?.mark(at: beat)
-        chartScale = mark?.scale.flatMap(HS.scale)
+        trackKey = track.flatMap { Self.key(of: $0, weights: weights) }
         let own = mode.showsNotes ? track?.id : nil
+        let heard = HS.pitches(in: studio.project, at: beat, excluding: own)
+        // The track's chart, when Claude wrote one, says what the part plays over, unless the
+        // notes have changed since and no longer fit it.
+        let mark = track?.chart?.mark(at: beat).flatMap { m in HS.chord(m.chord).map { (m, $0) } }
+            .flatMap { HS.agrees($0.1, with: heard) ? $0 : nil }
+        chartScale = mark?.0.scale.flatMap(HS.scale)
         let fromTrack = mode == .map ? track.flatMap { HS.chord(of: $0, at: beat, span: 1) } : nil
-        guard let chord = mark.flatMap({ HS.chord($0.chord) })
+        guard let chord = mark?.1
                 ?? fromTrack
-                ?? HS.identify(HS.pitches(in: studio.project, at: beat, excluding: own))
+                ?? HS.identify(heard)
                 ?? HS.identify(HS.pitches(in: studio.project, at: beat))
                 ?? trackKey.flatMap(HS.tonic(of:)) else { return false }
         if chord != center {
@@ -133,14 +136,23 @@ final class HarmonyModel: ObservableObject {
         pinned = true
     }
 
-    static func key(of track: Track) -> HS.Scale? {
-        // "D dorian → F lydian" or "A minor, then C major": the first one named.
-        let first = track.key?.components(separatedBy: CharacterSet(charactersIn: "→,;/(")).first ?? ""
-        return HS.scale(first.replacingOccurrences(of: " then", with: "")) ?? HS.keys(of: track, limit: 1).first?.scale
+    /// The track's key near the playhead. "D dorian → F lydian" or "A minor, then C major"
+    /// names several: the one the song's notes around the playhead fit best.
+    static func key(of track: Track, weights: [Double]) -> HS.Scale? {
+        let named = (track.key ?? "").components(separatedBy: CharacterSet(charactersIn: "→,;/()"))
+            .compactMap { HS.scale($0.replacingOccurrences(of: "then ", with: "").trimmingCharacters(in: .whitespaces)) }
+        func fit(_ s: HS.Scale) -> Double { (0..<12).reduce(0.0) { $0 + (s.mask & (1 << $1) != 0 ? weights[$1] : -1.5 * weights[$1]) } }
+        if let first = named.first, named.count > 1 { return named.dropFirst().reduce(first) { fit($1) > fit($0) + 1e-9 ? $1 : $0 } }
+        return named.first ?? HS.keys(of: track, limit: 1).first?.scale
     }
 
     /// Scale that tints and dims the map: the chosen lens, else the track's key.
     var keyLens: HS.Scale? { lens ?? trackKey }
+
+    /// The key note names are spelled in: the fretboard's scale on the keys and the neck, the
+    /// map's key on the map.
+    var spellingKey: HS.Scale? { mode.showsNotes ? fretScale : keyLens }
+    func label(_ chord: HS.Chord) -> String { chord.symbol(in: spellingKey) }
 
     // MARK: Fretboard
 
@@ -208,7 +220,7 @@ final class HarmonyModel: ObservableObject {
         guard let (index, track) = instrument(studio) else { return say("Add a pitched track first.") }
         let bar = Double(studio.project.beatsPerBar)
         let notes = path.enumerated().flatMap { k, s in s.voicing.map { Note(pitch: $0, start: Double(k) * bar, duration: bar, velocity: 0.7) } }
-        studio.addClip(track: index, length: Double(path.count) * bar, name: path.map(\.chord.symbol).joined(separator: " "), notes: notes)
+        studio.addClip(track: index, length: Double(path.count) * bar, name: path.map { label($0.chord) }.joined(separator: " "), notes: notes)
         say("Wrote \(path.count) chords to \(track.name).")
     }
 
@@ -414,7 +426,7 @@ private struct HarmonyToolbar: View {
             .help(space.mode == .map ? "Center the map on the selected track's chord at the playhead"
                                      : "Read the chord at the playhead from the other tracks")
             Button { space.follow.toggle() } label: {
-                Label("Follow", systemImage: "waveform.path").font(Theme.label(12))
+                Label("Follow", systemImage: space.mode.showsNotes ? "music.note" : "waveform.path").font(Theme.label(12))
                     .foregroundStyle(space.follow ? Color.white : Theme.ink)
                     .padding(.horizontal, 12).frame(height: 24)
                     .background(Capsule().fill(space.follow ? Theme.accent : Theme.inset))
@@ -525,7 +537,7 @@ private struct HarmonyMap: View {
     private func node(_ chord: HS.Chord, distance: Int, isCenter: Bool, pos: [String: CGPoint], onPath: Bool) -> some View {
         let dimmed = space.keyLens.map { !$0.contains(chord) } ?? false
         let marked = space.focus == chord.id || space.hover == chord.id
-        return ChordNode(chord: chord, distance: distance, isCenter: isCenter, dimmed: dimmed, marked: marked, onPath: onPath && !isCenter)
+        return ChordNode(chord: chord, name: space.label(chord), distance: distance, isCenter: isCenter, dimmed: dimmed, marked: marked, onPath: onPath && !isCenter)
             .onHover { inside in
                 if inside { space.hover = isCenter ? nil : chord.id } else if space.hover == chord.id { space.hover = nil }
             }
@@ -538,13 +550,13 @@ private struct HarmonyMap: View {
             })
             .overlay(alignment: .top) {
                 if isCenter, let key = space.keyLens {
-                    Text("\(HS.numeral(of: chord, in: key)) in \(key.name)")
+                    Text("\(HS.numeral(of: chord, in: key)) in \(key.spelledName)")
                         .font(Theme.label(11)).foregroundStyle(Theme.ink2).fixedSize()
                         .offset(y: 50)
                         .allowsHitTesting(false)
                 }
             }
-            .help(isCenter ? "\(chord.symbol): click to hear" : "\(chord.symbol): click to hear, double-click to move here")
+            .help(isCenter ? "\(space.label(chord)): click to hear" : "\(space.label(chord)): click to hear, double-click to move here")
             .position(pos[chord.id] ?? pos[space.center.id] ?? .zero)
             .zIndex(isCenter ? 2 : (marked ? 1 : 0))
             .transition(.opacity.combined(with: .scale(scale: 0.6)))
@@ -574,7 +586,7 @@ private struct HarmonyMap: View {
                 spoke.addLine(to: f.point(a + .pi / 12, 1, pad: 8))
                 ctx.stroke(spoke, with: .color(Theme.line.opacity(0.7)), lineWidth: 0.5)
                 let home = k == 0
-                let label = Text(HarmonicSpace.rootNames[root]).font(.system(size: 12, weight: home ? .bold : .semibold))
+                let label = Text(HS.name(root, in: space.keyLens)).font(.system(size: 12, weight: home ? .bold : .semibold))
                     .foregroundColor(home ? Theme.accent : Theme.ink2)
                     + Text(" " + romanNumerals[interval]).font(.system(size: 9, weight: .medium)).foregroundColor(Theme.ink3)
                 ctx.draw(label, at: f.point(a, 1, pad: 18))
@@ -622,6 +634,7 @@ private struct HarmonyMap: View {
 
 private struct ChordNode: View {
     let chord: HS.Chord
+    let name: String
     let distance: Int
     let isCenter: Bool
     let dimmed: Bool
@@ -631,7 +644,7 @@ private struct ChordNode: View {
     var body: some View {
         let color = chord.quality.family.color
         let size = HarmonyModel.labelSize(chord, center: isCenter, distance: distance)
-        Text(chord.symbol)
+        Text(name)
             .font(.system(size: isCenter ? 20 : (distance <= 1 ? 13 : 11), weight: .semibold))
             .foregroundStyle(isCenter ? Theme.onInk : (dimmed ? Theme.ink3 : Color.white))
             .lineLimit(1)
@@ -667,11 +680,11 @@ private struct HarmonyInspector: View {
         let n = space.inspected
         let chord = n?.chord ?? space.center
         let voicing = space.voicing(for: chord)
-        let names = HarmonicSpace.rootNames
+        let names = HS.spelling(for: space.spellingKey)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Circle().fill(chord.quality.family.color).frame(width: 9, height: 9)
-                Text(chord.symbol).font(.system(size: 22, weight: .semibold)).foregroundStyle(Theme.ink)
+                Text(space.label(chord)).font(.system(size: 22, weight: .semibold)).foregroundStyle(Theme.ink)
                 Spacer()
                 if let n {
                     Text("\(n.distance) st").font(Theme.value(12)).foregroundStyle(Theme.ink2)
@@ -680,7 +693,7 @@ private struct HarmonyInspector: View {
                     Text("here").font(Theme.label(11)).foregroundStyle(Theme.ink3)
                 }
             }
-            Text(voicing.map(MusicTheory.noteName).joined(separator: "  "))
+            Text(voicing.map { HS.noteName($0, in: space.spellingKey, chord: chord) }.joined(separator: "  "))
                 .font(Theme.value(12)).foregroundStyle(Theme.ink2)
             if let key = space.keyLens {
                 keyContext(chord, key: key)
@@ -733,15 +746,16 @@ private struct HarmonyInspector: View {
     private func keyContext(_ chord: HS.Chord, key: HS.Scale) -> some View {
         let text: String
         if key.contains(chord) {
-            text = "\(HS.numeral(of: chord, in: key)) in \(key.name)"
+            text = "\(HS.numeral(of: chord, in: key)) in \(key.spelledName)"
         } else {
             // Nearest keys (fewest changed notes) that do hold it: where moving here points.
             let homes = HS.scales(containing: chord)
-                .filter { ["major", "minor"].contains($0.type.name) }
+                // A dominant on V of a minor key lives in its harmonic minor (G#7 → C# minor).
+                .filter { ["major", "minor", "harmonic minor"].contains($0.type.name) }
                 .sorted { ($0.mask ^ key.mask).nonzeroBitCount < ($1.mask ^ key.mask).nonzeroBitCount }
                 .prefix(2)
-                .map { "\(HS.numeral(of: chord, in: $0)) in \($0.name)" }
-            text = "Outside \(key.name)" + (homes.isEmpty ? "" : ": " + homes.joined(separator: ", "))
+                .map { "\(HS.numeral(of: chord, in: $0)) in \($0.spelledName)" }
+            text = "Outside \(key.spelledName)" + (homes.isEmpty ? "" : ": " + homes.joined(separator: ", "))
         }
         return Text(text)
             .font(Theme.label(12)).foregroundStyle(key.contains(chord) ? Theme.ink : Theme.orange)
@@ -754,7 +768,7 @@ private struct HarmonyInspector: View {
         let list = HarmonicSpace.scales(containing: center)
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Scales over \(center.symbol)").font(Theme.title(12)).foregroundStyle(Theme.ink)
+                Text("Scales over \(space.label(center))").font(Theme.title(12)).foregroundStyle(Theme.ink)
                 Spacer()
                 Text("\(list.count)").font(Theme.value(11)).foregroundStyle(Theme.ink3)
             }
@@ -768,7 +782,7 @@ private struct HarmonyInspector: View {
                     if !on { space.play(s, studio: studio) }
                 } label: {
                     HStack(spacing: 8) {
-                        Text(s.name).font(Theme.label(12)).foregroundStyle(Theme.ink).lineLimit(1)
+                        Text(s.spelledName).font(Theme.label(12)).foregroundStyle(Theme.ink).lineLimit(1)
                         if fromSong { Text("song").font(Theme.label(10)).foregroundStyle(Theme.ink3) }
                         Spacer(minLength: 4)
                         ScaleStrip(scale: s, chord: center)
@@ -836,14 +850,14 @@ private struct PathBar: View {
                                 withAnimation(.spring(response: 0.5, dampingFraction: 0.84)) { space.jump(to: k) }
                                 space.play(step.chord, studio: studio)
                             } label: {
-                                Text(step.chord.symbol).font(Theme.title(12))
+                                Text(space.label(step.chord)).font(Theme.title(12))
                                     .foregroundStyle(last ? Theme.onInk : Theme.ink)
                                     .padding(.horizontal, 10).frame(height: 24)
                                     .background(Capsule().fill(last ? Theme.ink : Theme.surface))
                                     .overlay(Capsule().stroke(step.chord.quality.family.color, lineWidth: last ? 0 : 1.5))
                             }
                             .buttonStyle(.plain)
-                            .help(last ? "Current chord" : "Go back to \(step.chord.symbol)")
+                            .help(last ? "Current chord" : "Go back to \(space.label(step.chord))")
                             .id(step.id)
                         }
                     }
@@ -909,11 +923,11 @@ extension AppModel {
     }
 
     private func state(of space: HarmonyModel) -> [String: Any] {
-        let names = HS.rootNames
         let chord = space.center, scale = space.fretScale
+        let names = HS.spelling(for: scale, chord: chord)
         var out: [String: Any] = [
             "visible": editorTab == .harmony && space.mode.showsNotes,
-            "chord": chord.symbol,
+            "chord": chord.symbol(in: scale),
             "chord_tones": chord.pitchClasses.map { names[$0] },
             "labels": space.fretLabels.rawValue,
             "scale_tones_shown": space.showScaleTones,
@@ -921,7 +935,7 @@ extension AppModel {
             "instruments": Tuning.all.map(\.name),
         ]
         if let scale {
-            out["scale"] = scale.name
+            out["scale"] = scale.spelledName
             out["scale_from"] = space.lens != nil ? "chosen" : scale == space.chartScale ? "track chart"
                 : scale == space.trackKey ? "track key" : "song"
             out["scale_tones"] = scale.pitchClasses.map { names[$0] }
@@ -931,7 +945,7 @@ extension AppModel {
         if let t = space.instrument(studio)?.track {
             let tuning = space.tuning(for: t)
             var d: [String: Any] = ["id": t.id, "name": t.name, "instrument": tuning.name,
-                                    "strings": tuning.strings.map { names[$0 % 12] + String($0 / 12 - 1) }]
+                                    "strings": tuning.strings.map(MusicTheory.noteName)]
             if let key = t.key { d["key"] = key }
             if let chart = t.chart {
                 d["chart"] = chart.marks.map { m -> [String: Any] in

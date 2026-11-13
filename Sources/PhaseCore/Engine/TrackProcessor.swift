@@ -14,6 +14,8 @@ final class TrackProcessor {
     var effects: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
     var targetGain = 0.0, gain = 0.0
     var pan = 0.0
+    /// Bus this track plays into (index into the engine's buses), nil for the master.
+    var bus: Int?
     var tagCounter = 0
     var order: UInt64 = 0
     /// Held notes in mono/legato mode: (tag, pitch), most recent last.
@@ -61,6 +63,7 @@ final class TrackProcessor {
         seek(beat)
         targetGain = t.gain
         pan = t.pan
+        bus = t.bus
 
         // Reuse effect processors whose slot id and kind match, to keep tails alive.
         var next: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
@@ -194,6 +197,7 @@ final class TrackProcessor {
         let end = from + Double(n) * bps
         let fade = 0.003 // seconds
         for c in audioClips where c.end > from && c.start < end {
+            let length = (c.end - c.start) * spb
             let d = c.data, rate = d.sampleRate, ptr = d.samples
             for i in 0..<n {
                 let beat = from + Double(i) * bps
@@ -207,6 +211,11 @@ final class TrackProcessor {
                 var s = ptr[k] + (ptr[k + 1] - ptr[k]) * f
                 let edge = min(t, (c.end - beat) * spb)
                 if edge < fade { s *= Float(edge / fade) }
+                // Clip gain and fades (equal-power curves).
+                s *= c.gain
+                if t < c.fadeIn { s *= Float(sin(Double.pi / 2 * t / c.fadeIn)) }
+                let left = length - t
+                if left < c.fadeOut { s *= Float(sin(Double.pi / 2 * max(0, left) / c.fadeOut)) }
                 mixL[i] += s; mixR[i] += s
             }
         }
@@ -235,8 +244,6 @@ final class TrackProcessor {
             v.render(n, patch: patch, ctx: ctx, outL: mixL, outR: mixR)
         }
         if let b = audioBeat, !audioClips.isEmpty { renderAudio(n, from: b, ctx: ctx) }
-        for fx in effects where fx.enabled {
-            fx.proc.process(mixL, mixR, n)
-        }
+        runEffects(effects, mixL, mixR, n, beat: audioBeat)
     }
 }

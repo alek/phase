@@ -50,7 +50,9 @@ struct EditorPane: View {
             Hairline()
             Group {
                 switch model.editorTab {
-                case .notes where studio.selectedTrack?.isAudio == true, .synth where studio.selectedTrack?.isAudio == true:
+                // An audio clip opens the audio editor; an audio track without one explains how to record.
+                case .notes where studio.selectedTrack?.isAudio == true && studio.selectedClipID.flatMap({ studio.clip($0) })?.audio == nil,
+                     .synth where studio.selectedTrack?.isAudio == true:
                     AudioTrackNote()
                 case .notes: PianoRollView()
                 case .about: AboutView()

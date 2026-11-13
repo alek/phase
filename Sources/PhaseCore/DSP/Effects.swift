@@ -29,6 +29,7 @@ func makeEffect(_ kind: EffectKind, sr: Double) -> EffectProcessor {
     case .gate: return GateFX(sr: sr)
     case .clipper: return ClipperFX(sr: sr)
     case .utility: return UtilityFX(sr: sr)
+    case .glitch: return GlitchFX(sr: sr)
     }
 }
 

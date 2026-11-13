@@ -157,7 +157,7 @@ public final class PluginHost: ObservableObject {
 
     /// Plugin slots of every chain in `p`.
     static func slots(_ p: Project) -> [EffectSlot] {
-        (p.tracks.flatMap(\.effects) + p.masterEffects).filter { $0.kind == .plugin && $0.plugin != nil }
+        (p.tracks.flatMap(\.effects) + p.masterEffects + p.busList.flatMap(\.effects)).filter { $0.kind == .plugin && $0.plugin != nil }
     }
 
     /// Loads units for new plugin slots and drops those whose slot is gone.

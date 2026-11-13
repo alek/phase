@@ -36,6 +36,7 @@ struct KeysView: View {
         let showScale = space.showScaleTones, labels = space.fretLabels
         let family = chord.quality.family.color
         let voicing = Set(space.voicing)
+        let names = HS.spelling(for: scale, chord: chord), intervals = HS.intervalNames(for: chord)
         return Canvas { ctx, _ in
             // Keys: whites, then blacks on top.
             for p in l.low...l.high where !KeyLayout.isBlack(p) {
@@ -86,7 +87,7 @@ struct KeysView: View {
                     ctx.stroke(ring, with: .color(Theme.accent), lineWidth: 2.5)
                 }
                 if rad >= 7 {
-                    let label = labels == .intervals ? HS.intervalNames[((p - chord.root) % 12 + 12) % 12] : HS.rootNames[p % 12]
+                    let label = labels == .intervals ? intervals[((p - chord.root) % 12 + 12) % 12] : names[p % 12]
                     ctx.draw(Text(label).font(.system(size: max(7, min(10, rad * 0.85)), weight: .semibold)).foregroundColor(text), at: c)
                 }
             }

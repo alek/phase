@@ -40,6 +40,10 @@ public final class Recorder: ObservableObject {
     }
     /// When the current take began, for its elapsed time (the beat wraps when looping).
     @Published public private(set) var takeStartedAt: Date?
+    /// Bars of metronome before a take starts from a stopped transport (0 = off). Remembered.
+    @Published public var countInBars: Int = UserDefaults.standard.integer(forKey: "recordCountIn") {
+        didSet { UserDefaults.standard.set(countInBars, forKey: "recordCountIn") }
+    }
     @Published public private(set) var permission: AVAuthorizationStatus = .notDetermined
     @Published public private(set) var calibrating = false
 
@@ -424,7 +428,10 @@ public final class Recorder: ObservableObject {
         studio.core.send(.setRecording(true))
         takeStart = studio.live.beat
         takeStartedAt = Date()
-        if !studio.live.isPlaying { studio.play() }
+        if !studio.live.isPlaying {
+            // The take's anchor is set when the transport actually starts, after the count-in.
+            if countInBars > 0 { studio.countIn(bars: countInBars) } else { studio.play() }
+        }
     }
 
     /// Starts the take on every open input with armed tracks that isn't taking yet. Returns the
@@ -472,7 +479,8 @@ public final class Recorder: ObservableObject {
         guard let anchor else {
             resumeSongLoop()
             restoreSources(recorded: [])
-            message = "Nothing was recorded: the audio engine isn't running."
+            message = studio.live.countIn > 0 ? "Stopped during the count-in; nothing was recorded."
+                : "Nothing was recorded: the audio engine isn't running."
             return
         }
         takeCount += 1

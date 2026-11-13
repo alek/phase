@@ -274,6 +274,15 @@ public enum HarmonicSpace {
 
     // MARK: Reading harmony
 
+    /// A clip's notes as the engine plays them, in song beats: notes starting outside the clip
+    /// are silent, and notes running past its end are cut there.
+    public static func sounding(_ clip: Clip) -> [(start: Double, end: Double, pitch: Int)] {
+        clip.notes.compactMap { n in
+            guard n.start >= 0, n.start < clip.length else { return nil }
+            return (clip.start + n.start, clip.start + min(n.start + n.duration, clip.length), n.pitch)
+        }
+    }
+
     /// The catalog chord that best explains a set of pitches, preferring the bass note as root.
     public static func identify(_ pitches: [Int]) -> Chord? {
         let pcs = mask(pitches)
@@ -290,6 +299,14 @@ public enum HarmonicSpace {
         return best
     }
 
+    /// Whether `chord` can describe `pitches`: always when fewer than three pitch classes sound,
+    /// else when it shares at least two of them. A harmony chart written before the notes
+    /// changed fails this, and the notes win.
+    public static func agrees(_ chord: Chord, with pitches: [Int]) -> Bool {
+        let m = mask(pitches)
+        return m.nonzeroBitCount < 3 || (chord.mask & m).nonzeroBitCount >= 2
+    }
+
     /// Pitches sounding at `beat` on audible, pitched tracks other than `excluding`. Falls back to
     /// notes that start within the next beat when fewer than two pitch classes are held right at `beat`.
     public static func pitches(in project: Project, at beat: Double, excluding: String? = nil) -> [Int] {
@@ -298,7 +315,7 @@ public enum HarmonicSpace {
             var out: [Int] = []
             for t in project.tracks where t.patch.engine != .drums && !t.mute && (!soloing || t.solo) && t.id != excluding {
                 for c in t.clips where c.start < to && c.end > from {
-                    for n in c.notes where c.start + n.start < to && c.start + n.start + n.duration > from { out.append(n.pitch) }
+                    for n in sounding(c) where n.start < to && n.end > from { out.append(n.pitch) }
                 }
             }
             return out
@@ -311,12 +328,13 @@ public enum HarmonicSpace {
     /// `beat`, plus a lighter share of the whole song so the overall key settles notes the
     /// passage leaves out. Used to tell which key the song is in.
     public static func pitchWeights(in project: Project, around beat: Double, radius: Double = 8) -> [Double] {
+        let soloing = project.tracks.contains { $0.solo }
         func collect(_ from: Double, _ to: Double) -> [Double] {
             var w = [Double](repeating: 0, count: 12)
-            for t in project.tracks where t.patch.engine != .drums && !t.mute {
+            for t in project.tracks where t.patch.engine != .drums && !t.mute && (!soloing || t.solo) {
                 for c in t.clips where c.start < to && c.end > from {
-                    for n in c.notes {
-                        let a = max(from, c.start + n.start), b = min(to, c.start + n.start + n.duration)
+                    for n in sounding(c) {
+                        let a = max(from, n.start), b = min(to, n.end)
                         if b > a { w[pc(n.pitch)] += b - a }
                     }
                 }
@@ -358,8 +376,8 @@ public enum HarmonicSpace {
     public static func pitchWeights(of track: Track, from: Double = -.infinity, to: Double = .infinity) -> [Double] {
         var w = [Double](repeating: 0, count: 12)
         for c in track.clips where c.start < to && c.end > from {
-            for n in c.notes {
-                let a = max(from, c.start + n.start), b = min(to, c.start + n.start + n.duration, c.end)
+            for n in sounding(c) {
+                let a = max(from, n.start), b = min(to, n.end)
                 if b > a { w[pc(n.pitch)] += b - a }
             }
         }
@@ -371,7 +389,7 @@ public enum HarmonicSpace {
     /// sounds longest, starts and ends the part, and sits lowest.
     public static func keys(of track: Track, limit: Int = 3) -> [KeyFit] {
         guard track.patch.engine != .drums, !track.isAudio else { return [] }
-        let notes = track.clips.flatMap { c in c.notes.map { (start: c.start + $0.start, pitch: $0.pitch) } }.sorted { $0.start < $1.start }
+        let notes = track.clips.flatMap(sounding).sorted { $0.start < $1.start }
         guard !notes.isEmpty else { return [] }
         let w = pitchWeights(of: track)
         let total = max(w.reduce(0, +), 1e-9)
@@ -407,7 +425,7 @@ public enum HarmonicSpace {
     public static func chord(of track: Track, at beat: Double, span: Double = 4) -> Chord? {
         var pitches: [Int] = []
         for c in track.clips where c.start <= beat + span && c.end > beat {
-            for n in c.notes where c.start + n.start < beat + span && c.start + n.start + n.duration > beat { pitches.append(n.pitch) }
+            for n in sounding(c) where n.start < beat + span && n.end > beat { pitches.append(n.pitch) }
         }
         return mask(pitches).nonzeroBitCount >= 3 ? identify(pitches) : nil
     }
@@ -437,4 +455,110 @@ public enum HarmonicSpace {
         guard let scale, scale.mask & (1 << p) != 0 else { return .outside }
         return chord.mask & (1 << pc(p - 1)) != 0 ? .avoid : .scale
     }
+
+    // MARK: Spelling
+
+    private static let letters = ["C", "D", "E", "F", "G", "A", "B"]
+    private static let letterPCs = [0, 2, 4, 5, 7, 9, 11]
+    private static let sharpNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    private static let flatNames = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+
+    private static func accidental(_ a: Int) -> String {
+        a > 0 ? String(repeating: "#", count: a) : String(repeating: "b", count: -a)
+    }
+
+    /// The seven-note scale whose letters spell `scale`: itself, or the major or minor scale on
+    /// its root for pentatonics, blues and the symmetric scales.
+    private static func frame(of scale: Scale) -> [Int] {
+        if scale.type.intervals.count == 7 { return scale.type.intervals }
+        let minorish = scale.type.intervals.contains(3) && !scale.type.intervals.contains(4)
+        return minorish ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11]
+    }
+
+    /// Names for all twelve pitch classes in `scale`, each scale degree on its own letter
+    /// (E major: F#, G#, C#, D#; F minor: Bb, Db, Eb). Notes outside the scale take the key's
+    /// accidental. Without a scale, the usual mix (C#/Db as Db, F#/Gb as F#).
+    public static func spelling(for scale: Scale?) -> [String] {
+        guard let scale else { return rootNames }
+        let steps = frame(of: scale)
+        var best: (cost: Int, names: [String])?
+        // The root on its own letter, or as a sharp or flat of a neighbor: keep the one that
+        // needs the fewest accidentals (Db major over C# major, F# major over Gb major).
+        for (li, lpc) in letterPCs.enumerated() {
+            let rootAcc = step(lpc, to: scale.root)
+            guard abs(rootAcc) <= 1 else { continue }
+            var names = [String?](repeating: nil, count: 12)
+            var cost = 0, sharps = 0, flats = 0
+            for (d, iv) in steps.enumerated() {
+                let pcv = pc(scale.root + iv), l = (li + d) % 7
+                let a = step(letterPCs[l], to: pcv)
+                cost += abs(a) == 1 ? 1 : abs(a) * 10
+                if a > 0 { sharps += 1 } else if a < 0 { flats += 1 }
+                names[pcv] = letters[l] + accidental(a)
+            }
+            let fill = sharps > flats ? sharpNames : flats > sharps ? flatNames : rootNames
+            let full = (0..<12).map { names[$0] ?? fill[$0] }
+            // Ties prefer the usual name of the root.
+            let rank = cost * 2 + (rootNames[scale.root] == letters[li] + accidental(rootAcc) ? 0 : 1)
+            if best == nil || rank < best!.cost { best = (rank, full) }
+        }
+        return best?.names ?? rootNames
+    }
+
+    /// Names in `scale` with `chord`'s notes spelled as the chord stacks them: in A minor the
+    /// third of E is G#, not Ab. Chord tones the scale holds keep the scale's names.
+    public static func spelling(for scale: Scale?, chord: Chord) -> [String] {
+        var names = spelling(for: scale)
+        let root = names[chord.root]
+        guard let li = letters.firstIndex(of: String(root.prefix(1))) else { return names }
+        let ivs = chord.quality.intervals
+        // Letters above the root: 2nd, 3rd, 4th, 5th, 6th, 7th; dim7's 9 semitones is a 7th.
+        let degree = [0: 0, 1: 1, 2: 1, 3: 2, 4: 2, 5: 3, 6: 4, 7: 4, 8: 4, 9: ivs == [0, 3, 6, 9] ? 6 : 5, 10: 6, 11: 6]
+        for iv in ivs where iv != 0 {
+            let p = pc(chord.root + iv)
+            if let scale, scale.mask & (1 << p) != 0 { continue }
+            let l = (li + degree[iv]!) % 7
+            let a = step(letterPCs[l], to: p)
+            if abs(a) <= (iv == 9 ? 2 : 1) { names[p] = letters[l] + accidental(a) }
+        }
+        return names
+    }
+
+    /// A pitch class's name in `scale`.
+    public static func name(_ pitchClass: Int, in scale: Scale?) -> String { spelling(for: scale)[pc(pitchClass)] }
+
+    /// A pitch with its octave, spelled in `scale` ("G#4" in E major, "Ab4" in F minor), and
+    /// as `chord` stacks it when the scale doesn't hold it.
+    public static func noteName(_ pitch: Int, in scale: Scale?, chord: Chord? = nil) -> String {
+        // B# and Cb belong to the octave of the letter, not the pitch.
+        let n = (chord.map { spelling(for: scale, chord: $0) } ?? spelling(for: scale))[pc(pitch)]
+        let octave = pitch / 12 - 1 + (n.hasPrefix("B#") || n.hasPrefix("B##") ? -1 : n.hasPrefix("Cb") ? 1 : 0)
+        return n + String(octave)
+    }
+
+    /// Interval names above a chord's root, spelled for the chord: the tritone is ♭5 over a
+    /// chord without a perfect fifth and ♯4 over one with it; the minor sixth is ♯5 over an
+    /// augmented chord.
+    public static func intervalNames(for chord: Chord) -> [String] {
+        var names = intervalNames
+        let ivs = Set(chord.quality.intervals)
+        if ivs.contains(7) && !ivs.contains(6) { names[6] = "♯4" }
+        if ivs.contains(8) && !ivs.contains(7) { names[8] = "♯5" }
+        return names
+    }
+}
+
+extension HarmonicSpace.Chord {
+    /// The chord's symbol with its root spelled in `scale` (C#m in A major, not Dbm).
+    public func symbol(in scale: HarmonicSpace.Scale?) -> String { HarmonicSpace.name(root, in: scale) + quality.symbol }
+    /// The chord's notes spelled in `scale`.
+    public func noteNames(in scale: HarmonicSpace.Scale?) -> [String] {
+        let names = HarmonicSpace.spelling(for: scale, chord: self)
+        return pitchClasses.map { names[$0] }
+    }
+}
+
+extension HarmonicSpace.Scale {
+    /// The scale's name with its root spelled the way its notes are ("Db major", "G# minor").
+    public var spelledName: String { "\(HarmonicSpace.name(root, in: self)) \(type.name)" }
 }

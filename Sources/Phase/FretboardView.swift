@@ -34,6 +34,7 @@ struct FretboardView: View {
 
     private func board(layout l: FretLayout, tuning: Tuning, held: Set<Int>) -> some View {
         let chord = space.center, scale = space.fretScale
+        let names = HS.spelling(for: scale, chord: chord), intervals = HS.intervalNames(for: chord)
         let showScale = space.showScaleTones, labels = space.fretLabels
         let familyColor = chord.quality.family.color
         return Canvas { ctx, size in
@@ -94,8 +95,8 @@ struct FretboardView: View {
                         let ring = Path(ellipseIn: CGRect(x: c.x - r - 3.5, y: c.y - r - 3.5, width: 2 * r + 7, height: 2 * r + 7))
                         ctx.stroke(ring, with: .color(Theme.accent), lineWidth: 2.5)
                     }
-                    let label = labels == .intervals ? HS.intervalNames[((pitch - chord.root) % 12 + 12) % 12]
-                                                     : HS.rootNames[pitch % 12]
+                    let label = labels == .intervals ? intervals[((pitch - chord.root) % 12 + 12) % 12]
+                                                     : names[pitch % 12]
                     ctx.draw(Text(label).font(.system(size: max(8, min(11, r * 0.85)), weight: .semibold)).foregroundColor(text), at: c)
                 }
             }
@@ -115,11 +116,11 @@ struct HarmonyNotesHeader: View {
             Text("over").font(Theme.label(11)).foregroundStyle(Theme.ink3)
             HStack(spacing: 6) {
                 Circle().fill(chord.quality.family.color).frame(width: 8, height: 8)
-                Text(chord.symbol).font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.ink)
+                Text(chord.symbol(in: space.fretScale)).font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.ink)
             }
             if let scale = space.fretScale {
                 Text("in").font(Theme.label(11)).foregroundStyle(Theme.ink3)
-                Text(scale.name).font(Theme.title(13)).foregroundStyle(Theme.ink)
+                Text(scale.spelledName).font(Theme.title(13)).foregroundStyle(Theme.ink)
                 Text(space.lens != nil ? "chosen" : space.fretScale == space.chartScale ? "track chart"
                      : (space.fretScale == space.trackKey ? "track key" : "from the song"))
                     .font(Theme.label(10)).foregroundStyle(Theme.ink3)

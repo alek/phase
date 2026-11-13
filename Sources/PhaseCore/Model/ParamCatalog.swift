@@ -299,6 +299,7 @@ public enum EffectCatalog {
         ("Dynamics", [.compressor, .glue, .multiband, .deesser, .transient, .gate]),
         ("Saturation", [.tape, .drive, .bitcrush]),
         ("Space and modulation", [.reverb, .delay, .chorus, .phaser, .width]),
+        ("Glitch", [.glitch]),
         ("Master output", [.clipper, .limiter, .utility]),
     ]
 
@@ -325,6 +326,7 @@ public enum EffectCatalog {
         case .gate: return "Noise gate / expander with hold and hysteresis"
         case .clipper: return "Oversampled soft clipper: shaves peaks before the limiter"
         case .utility: return "Gain, balance, polarity flip, mono and DC filter"
+        case .glitch: return "Beat-synced glitcher: stutter, reverse, tape stop, pitch, scatter, freeze, chop, crush, filter, dropout"
         case .plugin: return "An Audio Unit effect installed on this Mac (add_plugin, plugin_params)"
         }
     }
@@ -414,6 +416,40 @@ public enum EffectCatalog {
             return [p("gain", "Gain", -36, 24, 0, "dB"), p("balance", "Balance", -1, 1, 0),
                     p("invert", "Polarity", 0, 3, 0, "", "Flip polarity: 0 none, 1 left, 2 right, 3 both"),
                     p("mono", "Mono", 0, 1, 0, "", "1 folds to mono"), p("dcFilter", "DC filter", 0, 1, 0, "", "1 removes DC offset (5 Hz high-pass)")]
+        case .glitch:
+            return [p("grid", "Grid", 0, 6, 3, "", "Step the dice are rolled on: 0 whole note, 1 half, 2 quarter, 3 eighth, 4 16th, 5 32nd, 6 64th"),
+                    p("chance", "Chance", 0, 1, 0.35, "", "Probability a step starts a glitch"),
+                    p("steps", "Steps", 1, 16, 2, "", "Longest glitch, in grid steps (each lasts 1 to this many)"),
+                    p("stutter", "Stutter", 0, 1, 1, "", "Weight: repeat a slice (retrigger)"),
+                    p("slice", "Slice", 2, 7, 5, "", "Stutter slice: 2 quarter, 3 eighth, 4 16th, 5 32nd, 6 64th, 7 128th"),
+                    p("accel", "Accel", -1, 1, 0, "", "Each repeat shorter (positive, a roll speeding up) or longer (negative)"),
+                    p("repPitch", "Rep pitch", -12, 12, 0, "st", "Pitch change per repeat, in semitones"),
+                    p("repDecay", "Rep decay", 0, 1, 0, "", "Each repeat quieter"),
+                    p("reverse", "Reverse", 0, 1, 0.5, "", "Weight: play the last moment backwards"),
+                    p("tapestop", "Tape stop", 0, 1, 0.3, "", "Weight: slow to a halt like a stopped tape"),
+                    p("stopTime", "Stop time", 0.05, 1, 0.6, "", "How much of the glitch the slow-down takes"),
+                    p("pitch", "Pitch", 0, 1, 0.3, "", "Weight: varispeed up or down"),
+                    p("pitchRange", "Pitch rng", 0, 24, 12, "st", "Largest pitch jump, up or down"),
+                    p("scatter", "Scatter", 0, 1, 0.5, "", "Weight: replay an earlier step"),
+                    p("scatterRange", "Scatter rng", 1, 16, 4, "", "How many steps back it may reach"),
+                    p("freeze", "Freeze", 0, 1, 0.2, "", "Weight: hold a looping grain"),
+                    p("grain", "Grain", 5, 250, 60, "ms", log: true, "Freeze grain length"),
+                    p("chop", "Chop", 0, 1, 0.3, "", "Weight: rhythmic gate"),
+                    p("chopRate", "Chop rate", 1, 16, 4, "", "Gate pulses per step"),
+                    p("chopDuty", "Chop duty", 0.05, 1, 0.5, "", "How long each pulse is open"),
+                    p("crush", "Crush", 0, 1, 0.2, "", "Weight: bit and sample-rate crush"),
+                    p("bits", "Bits", 1, 16, 6),
+                    p("downsample", "Downsmp", 1, 64, 8, "", log: true),
+                    p("filter", "Filter", 0, 1, 0.3, "", "Weight: resonant low-pass sweep"),
+                    p("filterFreq", "Filter Hz", 80, 16000, 2000, "Hz", log: true, "Where the sweep starts"),
+                    p("filterSweep", "Sweep", -1, 1, -0.6, "", "Direction and depth (±4 octaves over the glitch)"),
+                    p("resonance", "Reso", 0, 1, 0.6),
+                    p("dropout", "Dropout", 0, 1, 0.1, "", "Weight: silence"),
+                    p("spread", "Spread", 0, 1, 0.5, "", "Random pan per glitch"),
+                    p("chaos", "Chaos", 0, 1, 0.3, "", "Varies slice, pitch, grain, crush and filter per glitch"),
+                    p("seed", "Seed", 0, 999, 1, "", "Change for a different pattern; the same seed repeats exactly"),
+                    p("xfade", "Xfade", 0.5, 30, 3, "ms", log: true, "Crossfade in and out of each glitch"),
+                    p("mix", "Mix", 0, 1, 1), p("output", "Output", -18, 6, 0, "dB")]
         case .plugin:
             return [] // its own parameters, through the plugin
         }

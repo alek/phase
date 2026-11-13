@@ -17,6 +17,11 @@ public enum EngineCommand {
     case setRecording(Bool)
     /// Plays a note right away and reports when it sounds (`EngineStatus.lastPing`), for latency calibration.
     case ping(track: String, pitch: Int, velocity: Double, duration: Double)
+    /// Clicks a metronome for `beats` (accenting each bar's first beat), then starts playing.
+    case countIn(beats: Double, beatsPerBar: Int)
+    /// Starts playing from `beat` when mach host time `hostTime` reaches the speakers (to play in sync
+    /// with another app). A start already in the past begins at once, as far into the song as it would be.
+    case playAt(beat: Double, hostTime: UInt64)
 }
 
 /// Ties the transport to the clock: `beat` sounds at mach host time `hostTime` (output latency
@@ -59,6 +64,12 @@ public struct EngineStatus {
     public var truePeakDb = -120.0
     /// Deepest gain reduction of the master bus limiters since the last status (dB).
     public var masterLimiterDb = 0.0
+    /// Beats of count-in left before the transport starts (0 when not counting in).
+    public var countIn = 0.0
+    public var busIDs: [String] = []
+    public var busPeaks: [Float] = []
+    /// While playing: the beat sounding at a recent host time (output latency included), for syncing other apps.
+    public var clock: TimeAnchor?
 }
 
 public struct MixAnalysis: Sendable {
@@ -85,7 +96,11 @@ public final class EngineCore {
     private var project: CompiledProject?
     private var tracks: [TrackProcessor] = []
     private var trackMap: [String: TrackProcessor] = [:]
-    private var masterFX: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
+    private var masterFX: EffectChain = []
+    private var buses: [BusProcessor] = []
+    private var countInLeft = 0
+    private var countInTotal = 0
+    private var countInBar = 4
     private var playing = false
     private var beat = 0.0
     private var tempo = 120.0
@@ -96,6 +111,8 @@ public final class EngineCore {
     private var needAnchor = false
     private var recordAnchor: TimeAnchor?
     private var renderHost: UInt64 = 0
+    private var pendingStart: UInt64 = 0
+    private var clock: TimeAnchor?
     private var lastPing: UInt64 = 0
     private var pingCount = 0
     private var auditions: [(track: String, startIn: Int, pitch: Int, velocity: Double, durSamples: Int, tag: Int)] = []
@@ -168,6 +185,7 @@ public final class EngineCore {
         case .load(let p):
             apply(p)
         case .play:
+            pendingStart = 0
             if !playing {
                 playing = true
                 if !analyzing { loudness.reset() }
@@ -175,6 +193,8 @@ public final class EngineCore {
             }
         case .stop:
             playing = false
+            pendingStart = 0
+            countInLeft = 0
             for t in tracks { t.allNotesOff() }
         case .seek(let b):
             beat = max(0, b)
@@ -201,6 +221,20 @@ public final class EngineCore {
                 lastPing = renderHost + UInt64(outputLatency * hostTicksPerSecond)
                 pingCount += 1
             }
+        case let .countIn(beats, bpb):
+            guard !playing else { break }
+            countInTotal = max(1, Int(beats * 60 / tempo * sampleRate))
+            countInLeft = countInTotal
+            countInBar = max(1, bpb)
+        case let .playAt(b, host):
+            if playing {
+                playing = false
+                for t in tracks { t.allNotesOff() }
+            }
+            countInLeft = 0
+            beat = max(0, b)
+            for t in tracks { t.releasePending(); t.seek(beat) }
+            pendingStart = max(1, host)
         case .panic:
             auditions.removeAll()
             for t in tracks { t.allNotesOff(); for v in t.voices { v.kill() } }
@@ -224,18 +258,18 @@ public final class EngineCore {
         for (id, old) in trackMap where map[id] == nil { old.flushMIDI() }
         tracks = next
         trackMap = map
-        var fx: [(id: String, kind: EffectKind, enabled: Bool, proc: EffectProcessor)] = []
-        for slot in p.masterEffects {
-            let proc = masterFX.first(where: { $0.id == slot.id && $0.kind == slot.kind })?.proc ?? makeEffect(slot.kind, sr: sampleRate)
-            proc.update(slot, ctx: ctx)
-            if let pf = proc as? PluginFX { pf.render = p.plugins[slot.id] }
-            fx.append((slot.id, slot.kind, slot.enabled, proc))
+        masterFX = rebuildChain(masterFX, p.masterEffects, ctx: ctx, plugins: p.plugins)
+        buses = p.buses.map { b in
+            let proc = buses.first { $0.id == b.id } ?? BusProcessor(id: b.id)
+            proc.load(b, ctx: ctx, plugins: p.plugins)
+            return proc
         }
-        masterFX = fx
-        let ids = tracks.map(\.id)
+        let ids = tracks.map(\.id), busIDs = buses.map(\.id)
         statusLock.withLock {
             $0.trackIDs = ids
             $0.trackPeaks = Array(repeating: 0, count: ids.count)
+            $0.busIDs = busIDs
+            $0.busPeaks = Array(repeating: 0, count: busIDs.count)
         }
     }
 
@@ -255,7 +289,21 @@ public final class EngineCore {
                 m.time = hostTime + UInt64((outputLatency + Double(offset) / sampleRate) * hostTicksPerSecond)
             }
             var audioBeat: Double?
+            if pendingStart != 0 && !playing && hostTime != 0 {
+                let blockStart = hostTime + UInt64((outputLatency + Double(offset) / sampleRate) * hostTicksPerSecond)
+                let blockEnd = blockStart + UInt64(Double(n) / sampleRate * hostTicksPerSecond)
+                if blockEnd > pendingStart {
+                    // Late (the command arrived after its start time): begin where the song would be by now.
+                    let late = blockStart > pendingStart ? Double(blockStart - pendingStart) / hostTicksPerSecond : 0
+                    if late > 0 { beat += late * tempo / 60; for t in tracks { t.seek(beat) } }
+                    handle(.play)
+                }
+            }
             if playing {
+                if hostTime != 0 {
+                    clock = TimeAnchor(hostTime: hostTime + UInt64((outputLatency + Double(offset) / sampleRate) * hostTicksPerSecond),
+                                       beat: beat, tempo: tempo)
+                }
                 if needAnchor && hostTime != 0 {
                     let t = hostTime + UInt64((outputLatency + Double(offset) / sampleRate) * hostTicksPerSecond)
                     recordAnchor = TimeAnchor(hostTime: t, beat: beat, tempo: tempo)
@@ -269,8 +317,12 @@ public final class EngineCore {
             processAuditions(n, ctx: ctx)
 
             for i in 0..<n { busL[i] = 0; busR[i] = 0 }
+            for b in buses { b.clear(n) }
             for t in tracks {
                 t.render(n, ctx: ctx, audioBeat: audioBeat)
+                // Into its bus, or straight into the master.
+                let routed = t.bus.flatMap { $0 < buses.count ? buses[$0] : nil }
+                let outL = routed?.mixL ?? busL, outR = routed?.mixR ?? busR
                 let g0 = t.gain, g1 = t.targetGain
                 t.gain = g1
                 let panL = min(1, 1 - t.pan), panR = min(1, 1 + t.pan)
@@ -278,14 +330,28 @@ public final class EngineCore {
                 for i in 0..<n {
                     let g = g0 + (g1 - g0) * Double(i + 1) / Double(n)
                     let l = t.mixL[i] * Float(g * panL), r = t.mixR[i] * Float(g * panR)
-                    busL[i] += l; busR[i] += r
+                    outL[i] += l; outR[i] += r
                     pk = max(pk, max(abs(l), abs(r)))
                     if analyzing { t.sumSquares += Double(l * l + r * r) * 0.5 }
                 }
                 t.peak = max(t.peak * 0.995, pk)
                 if analyzing { t.sampleCount += n; t.analysisPeak = max(t.analysisPeak, pk) }
             }
-            for fx in masterFX where fx.enabled { fx.proc.process(busL, busR, n) }
+            for b in buses {
+                runEffects(b.effects, b.mixL, b.mixR, n, beat: audioBeat)
+                let g0 = b.gain, g1 = b.targetGain
+                b.gain = g1
+                let panL = min(1, 1 - b.pan), panR = min(1, 1 + b.pan)
+                var pk: Float = 0
+                for i in 0..<n {
+                    let g = g0 + (g1 - g0) * Double(i + 1) / Double(n)
+                    let l = b.mixL[i] * Float(g * panL), r = b.mixR[i] * Float(g * panR)
+                    busL[i] += l; busR[i] += r
+                    pk = max(pk, max(abs(l), abs(r)))
+                }
+                b.peak = max(b.peak * 0.995, pk)
+            }
+            runEffects(masterFX, busL, busR, n, beat: audioBeat)
 
             let mg = Float(masterGain)
             var pk: Float = 0
@@ -303,6 +369,10 @@ public final class EngineCore {
                 limiterGain = want < limiterGain ? want : want + (limiterGain - want) * limiterRelease
                 l = max(-1, min(1, l * Float(limiterGain)))
                 r = max(-1, min(1, r * Float(limiterGain)))
+                if countInLeft > 0 && !playing {
+                    let c = click(countInTotal - countInLeft + i)
+                    l = max(-1, min(1, l + c)); r = max(-1, min(1, r + c))
+                }
                 left[offset + i] = l
                 right[offset + i] = r
                 pk = max(pk, max(abs(l), abs(r)))
@@ -323,9 +393,28 @@ public final class EngineCore {
                 }
             }
             masterPeak = max(masterPeak * 0.995, pk)
+            if countInLeft > 0 && !playing {
+                countInLeft -= n
+                if countInLeft <= 0 {
+                    countInLeft = 0
+                    playing = true
+                    if !analyzing { loudness.reset() }
+                    for t in tracks { t.seek(beat) }
+                }
+            }
             offset += n
         }
         publishStatus()
+    }
+
+    /// The count-in metronome at `k` samples in: a short sine blip on every beat, higher on the bar.
+    private func click(_ k: Int) -> Float {
+        let spb = 60 / tempo * sampleRate
+        let index = Int(Double(k) / spb)
+        let within = Double(k) - Double(index) * spb
+        guard within < 0.06 * sampleRate else { return 0 }
+        let f = index % countInBar == 0 ? 1600.0 : 1000.0
+        return Float(sin(2 * Double.pi * f * within / sampleRate) * exp(-within / (0.012 * sampleRate)) * 0.4)
     }
 
     private func advanceSequencer(_ n: Int, beatsPerSample: Double, ctx: RenderContext) {
@@ -373,7 +462,9 @@ public final class EngineCore {
 
     private func publishStatus() {
         let playing = self.playing, beat = self.beat, mp = masterPeak, anchor = recordAnchor
+        let clock = playing ? self.clock : nil
         let ping = lastPing, pings = pingCount
+        let countIn = countInLeft > 0 ? Double(countInLeft) / (60 / tempo * sampleRate) : 0
         let m = loudness.momentary, st = loudness.shortTerm, tpk = loudness.truePeakDb
         var gr = 0.0
         for fx in masterFX { if let lim = fx.proc as? LimiterFX { gr = max(gr, lim.reduction) } }
@@ -390,7 +481,12 @@ public final class EngineCore {
             s.lastPing = ping
             s.pingCount = pings
             s.playing = playing
+            s.countIn = countIn
             s.recordAnchor = anchor
+            s.clock = clock
+            if s.busPeaks.count == buses.count {
+                for i in 0..<buses.count { s.busPeaks[i] = buses[i].peak }
+            }
             s.beat = beat
             s.masterPeak = mp
             let size = EngineCore.scopeSize

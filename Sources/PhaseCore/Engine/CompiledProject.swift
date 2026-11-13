@@ -13,6 +13,17 @@ struct CompiledAudioClip {
     /// Seconds into the file at `start`.
     var offset: Double
     var data: SampleData
+    var gain: Float = 1
+    /// Fade lengths in seconds.
+    var fadeIn = 0.0
+    var fadeOut = 0.0
+}
+
+struct CompiledBus {
+    var id: String
+    var effects: [EffectSlot]
+    var gain: Double
+    var pan: Double
 }
 
 struct CompiledTrack {
@@ -26,6 +37,8 @@ struct CompiledTrack {
     var audible: Bool
     var midi: MIDITarget?
     var playInternal: Bool
+    /// Index into `CompiledProject.buses`, or nil for the master.
+    var bus: Int?
 }
 
 /// An immutable, audio-thread-friendly snapshot of a project: clip notes flattened to
@@ -39,6 +52,8 @@ public struct CompiledProject {
     var masterGain: Double
     var masterEffects: [EffectSlot]
     var tracks: [CompiledTrack]
+    var buses: [CompiledBus]
+    var beatsPerBar: Int
     /// Loaded Audio Units by effect slot id.
     var plugins: [String: PluginRender]
 
@@ -52,6 +67,9 @@ public struct CompiledProject {
         songEnd = p.songEnd
         masterGain = dbToGain(p.masterVolumeDb)
         masterEffects = p.masterEffects
+        beatsPerBar = max(1, p.beatsPerBar)
+        let busList = p.busList
+        buses = busList.map { CompiledBus(id: $0.id, effects: $0.effects, gain: $0.mute ? 0 : dbToGain($0.volumeDb), pan: $0.pan) }
         let anySolo = p.tracks.contains { $0.solo }
         tracks = p.tracks.map { t in
             var events: [CompiledEvent] = []
@@ -59,7 +77,8 @@ public struct CompiledProject {
             for clip in t.clips {
                 if let a = clip.audio {
                     if let data = AudioPool.data(a.file) {
-                        audioClips.append(CompiledAudioClip(start: clip.start, end: clip.end, offset: a.offset, data: data))
+                        audioClips.append(CompiledAudioClip(start: clip.start, end: clip.end, offset: a.offset, data: data,
+                                                            gain: Float(dbToGain(a.gainDb ?? 0)), fadeIn: max(0, a.fadeIn ?? 0), fadeOut: max(0, a.fadeOut ?? 0)))
                     }
                     continue
                 }
@@ -77,7 +96,8 @@ public struct CompiledProject {
             }
             return CompiledTrack(id: t.id, patch: t.patch, effects: t.effects,
                                  gain: audible ? dbToGain(t.volumeDb) : 0, pan: t.pan, events: events, audioClips: audioClips,
-                                 audible: audible, midi: target, playInternal: target == nil || (t.midiOut?.playInternal ?? true))
+                                 audible: audible, midi: target, playInternal: target == nil || (t.midiOut?.playInternal ?? true),
+                                 bus: t.output.flatMap { id in busList.firstIndex { $0.id == id } })
         }
     }
 

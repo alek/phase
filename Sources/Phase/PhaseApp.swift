@@ -157,6 +157,19 @@ final class AppModel: ObservableObject {
         do { try studio.open(url: url) } catch { alert("Couldn't open project", error) }
     }
 
+    /// Adds audio files to the timeline: onto the selected audio track, or a new one each.
+    func importAudio() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        let target = studio.selectedTrackIndex.flatMap { studio.project.tracks[$0].isAudio ? $0 : nil }
+        for url in panel.urls {
+            do { try studio.importAudio(path: url.path, track: target) } catch { alert("Couldn't import \(url.lastPathComponent)", error) }
+        }
+        editorTab = .notes
+    }
+
     func saveProject(as: Bool = false) {
         if !`as`, let url = studio.fileURL {
             do { try studio.save(to: url) } catch { alert("Couldn't save project", error) }
@@ -309,6 +322,7 @@ struct PhaseCommands: Commands {
             Button("Save") { model.saveProject() }.keyboardShortcut("s")
             Button("Save As…") { model.saveProject(as: true) }.keyboardShortcut("s", modifiers: [.command, .shift])
             Divider()
+            Button("Import Audio…") { model.importAudio() }.keyboardShortcut("i", modifiers: [.command, .shift])
             Button("Export Audio…") { model.exportAudio() }.keyboardShortcut("e")
         }
         CommandGroup(replacing: .undoRedo) {

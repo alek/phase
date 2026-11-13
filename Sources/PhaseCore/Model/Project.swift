@@ -17,6 +17,11 @@ public struct AudioRegion: Codable, Equatable, Sendable {
     /// Absolute path of the audio file.
     public var file: String
     public var offset: Double
+    /// Clip gain in dB, applied at playback (nil = 0).
+    public var gainDb: Double?
+    /// Fade-in and fade-out lengths in seconds, applied at playback (nil = none).
+    public var fadeIn: Double?
+    public var fadeOut: Double?
 
     public init(file: String, offset: Double = 0) {
         self.file = file; self.offset = offset
@@ -43,6 +48,8 @@ public struct Clip: Codable, Equatable, Identifiable, Sendable {
 public enum EffectKind: String, Codable, CaseIterable, Sendable {
     case drive, bitcrush, chorus, phaser, delay, reverb, eq, compressor, autofilter, limiter, width
     case parametric, multiband, glue, deesser, tape, exciter, transient, gate, clipper, utility
+    /// Beat-synced buffer glitcher: stutter, reverse, tape stop, scatter, freeze, chop, crush.
+    case glitch
     /// An Audio Unit effect installed on the Mac (`EffectSlot.plugin`).
     case plugin
 }
@@ -155,6 +162,8 @@ public struct Track: Codable, Equatable, Identifiable, Sendable {
     public var about: String?
     /// The chords (and scales) the part plays over, by song beat; the fretboard follows it.
     public var chart: HarmonyChart?
+    /// Id of the bus this track plays into; nil plays straight into the master.
+    public var output: String?
 
     public var isAudio: Bool { audioInput != nil }
 
@@ -195,6 +204,23 @@ public struct HarmonyChart: Codable, Equatable, Sendable {
     }
 }
 
+/// A submix: the tracks routed to it are summed, run through its effect chain, and then go to
+/// the master. Effects here (a glitch, a shared reverb) touch only those tracks.
+public struct Bus: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var colorIndex: Int
+    public var effects: [EffectSlot]
+    public var volumeDb: Double
+    public var pan: Double
+    public var mute: Bool
+
+    public init(id: String, name: String, colorIndex: Int = 0) {
+        self.id = id; self.name = name; self.colorIndex = colorIndex
+        effects = []; volumeDb = 0; pan = 0; mute = false
+    }
+}
+
 public struct Project: Codable, Equatable, Sendable {
     public var name: String
     public var tempo: Double
@@ -209,6 +235,8 @@ public struct Project: Codable, Equatable, Sendable {
     public var masterVolumeDb: Double
     public var masterEffects: [EffectSlot]
     public var tracks: [Track]
+    /// Submix buses (optional so older project files open).
+    public var buses: [Bus]?
     public var nextId: Int
 
     public init(name: String = "Untitled", tempo: Double = 120) {
@@ -242,6 +270,13 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func trackIndex(id: String) -> Int? { tracks.firstIndex { $0.id == id } }
+
+    public var busList: [Bus] { buses ?? [] }
+
+    public func busIndex(id: String) -> Int? { buses?.firstIndex { $0.id == id } }
+
+    /// Tracks playing into a bus.
+    public func members(of busID: String) -> [Track] { tracks.filter { $0.output == busID } }
 
     public func clipLocation(id: String) -> (track: Int, clip: Int)? {
         for (t, track) in tracks.enumerated() {

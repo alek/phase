@@ -27,6 +27,7 @@ struct TransportBar: View {
                 }
                 .help("Play / stop (Space)")
                 RecordButton(size: 28)
+                CountInMenu()
                 PillToggle(title: "loop", on: studio.project.loopEnabled, onColor: Theme.accent, onText: .white) {
                     studio.setLoop(enabled: !studio.project.loopEnabled)
                 }
@@ -98,6 +99,30 @@ struct TransportBar: View {
 }
 
 /// Large bar.beat.tick numerals with elapsed time beneath.
+/// Bars of metronome before a take that starts from a stopped transport.
+struct CountInMenu: View {
+    @EnvironmentObject var recorder: Recorder
+
+    var body: some View {
+        let n = recorder.countInBars
+        Menu {
+            Section("Count-in before recording") {
+                ForEach([0, 1, 2, 4], id: \.self) { bars in
+                    Toggle(bars == 0 ? "Off" : "\(bars) bar\(bars == 1 ? "" : "s")", isOn: Binding(get: { n == bars }, set: { if $0 { recorder.countInBars = bars } }))
+                }
+            }
+        } label: {
+            HStack(spacing: 2) {
+                Image(systemName: "metronome").font(.system(size: 11, weight: .semibold))
+                if n > 0 { Text("\(n)").font(Theme.value(11)) }
+            }
+            .foregroundStyle(n > 0 ? Theme.accent : Theme.ink3)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(n > 0 ? "Count-in: \(n) bar\(n == 1 ? "" : "s") of metronome before recording starts" : "Count-in before recording: off")
+    }
+}
+
 struct PositionDisplay: View {
     @EnvironmentObject var studio: Studio
     @EnvironmentObject var live: LiveState
@@ -110,6 +135,13 @@ struct PositionDisplay: View {
         let tick = Int((beatIn - floor(beatIn)) * 100)
         let secs = live.beat * 60 / studio.project.tempo
         VStack(alignment: .leading, spacing: 0) {
+            if live.countIn > 0 {
+                // Counting in before a take: beats left.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("count-in").font(Theme.label(12)).foregroundStyle(Theme.red)
+                    Text("\(Int(ceil(live.countIn - 0.001)))").font(Theme.display(30)).foregroundStyle(Theme.red)
+                }
+            } else {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(String(format: "%03d", bar)).foregroundStyle(Theme.ink)
                 Text(".").foregroundStyle(Theme.ink3)
@@ -119,6 +151,7 @@ struct PositionDisplay: View {
             }
             .font(Theme.display(30))
             .trackingIfAvailable(-0.5)
+            }
             Text(String(format: "%d:%05.2f", Int(secs) / 60, secs.truncatingRemainder(dividingBy: 60)))
                 .font(Theme.value(10))
                 .foregroundStyle(Theme.ink3)

@@ -335,6 +335,11 @@ struct TrackHeader: View {
                     } else {
                         Text(track.patch.engine.rawValue).font(Theme.label(11)).foregroundStyle(Theme.ink2)
                     }
+                    if !compact, let bus = track.output.flatMap({ id in studio.project.busList.first { $0.id == id } }) {
+                        Text("→ \(bus.name)").font(Theme.label(11)).foregroundStyle(Theme.ink2).lineLimit(1)
+                            .layoutPriority(-1)
+                            .help("\(track.name) plays into the \(bus.name) bus (right-click › Output to change)")
+                    }
                     if compact { controls(compact: true) }
                 }
                 if !compact { controls(compact: false) }
@@ -364,6 +369,7 @@ struct TrackHeader: View {
                     ForEach(1...16, id: \.self) { ch in Button("Channel \(ch)") { studio.updateTrack(index) { $0.midiInChannel = ch } } }
                 }
             }
+            Menu("Output") { OutputMenuItems(track: track, index: index) }
             Menu("Color") {
                 ForEach(0..<8, id: \.self) { c in Button("Color \(c + 1)") { studio.updateTrack(index) { $0.colorIndex = c } } }
             }
@@ -453,7 +459,8 @@ struct FXButton: View {
                     }
                 }
             }
-            Menu("Add Effect") { AddEffectMenuItems(target: index) }
+            Menu("Add Effect") { AddEffectMenuItems(target: .track(index)) }
+            Menu("Output") { OutputMenuItems(track: track, index: index) }
         } label: {
             Text(n > 0 && !compact ? "fx\(n)" : "fx")
                 .font(.system(size: compact ? 8 : 9, weight: .bold, design: .rounded))
@@ -464,6 +471,23 @@ struct FXButton: View {
         }
         .labelMenuStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help(n == 0 ? "Effects: add one to this track" : "Effects: " + track.effects.map(\.title).joined(separator: " → "))
+    }
+}
+
+/// Where a track plays: the master, or a submix bus (made here if needed).
+struct OutputMenuItems: View {
+    @EnvironmentObject var studio: Studio
+    let track: Track
+    let index: Int
+
+    var body: some View {
+        Toggle("Master", isOn: Binding(get: { track.output == nil }, set: { if $0 { studio.route(track: index, to: nil) } }))
+        ForEach(studio.project.busList) { b in
+            Toggle("Bus: \(b.name)", isOn: Binding(get: { track.output == b.id }, set: { if $0 { studio.route(track: index, to: b.id) } }))
+        }
+        Divider()
+        Button("New Bus") { studio.addBus(tracks: [index]) }
+        Button("New Glitch Bus") { _ = try? studio.glitchSubmix(tracks: [index]) }
     }
 }
 
@@ -861,6 +885,38 @@ struct ClipView: View {
         .simultaneousGesture(TapGesture(count: 2).onEnded { model.editorTab = .notes })
         .contextMenu {
             Button("Loop This Clip") { studio.loopClip(clip.id) }
+            Button("Split at Playhead") { _ = try? studio.splitClip(clip.id, at: studio.live.beat) }
+                .disabled(!(studio.live.beat > clip.start && studio.live.beat < clip.end))
+            if clip.audio != nil {
+                Menu("Audio") {
+                    Button("Edit Audio…") { studio.selectedClipID = clip.id; studio.selectedTrackID = track.id; model.editorTab = .notes }
+                    Divider()
+                    ForEach([AudioOp.normalize, .trimSilence, .removeDC, .highpass, .dehum, .declick, .denoise, .stripSilence, .reverse, .invert, .consolidate], id: \.self) { op in
+                        Button(op.title) { Task { _ = try? await studio.processAudio(clip.id, op) } }
+                    }
+                    Menu("Pitch") {
+                        ForEach([12, 7, 5, 2, 1, -1, -2, -5, -7, -12], id: \.self) { st in
+                            Button(String(format: "%+d semitones", st)) { Task { _ = try? await studio.processAudio(clip.id, .pitch, params: ["semitones": st]) } }
+                        }
+                    }
+                    Menu("Time Stretch") {
+                        ForEach([0.5, 0.75, 1.5, 2.0], id: \.self) { r in
+                            Button("×\(r.formatted())") { Task { _ = try? await studio.processAudio(clip.id, .stretch, params: ["ratio": r]) } }
+                        }
+                    }
+                    Menu("Render Effect") {
+                        ForEach(EffectCatalog.families, id: \.name) { family in
+                            Section(family.name) {
+                                ForEach(family.kinds, id: \.self) { k in
+                                    Button(EffectCatalog.title(k)) {
+                                        Task { _ = try? await studio.processAudio(clip.id, .effect, params: ["kind": k.rawValue, "tail": [.reverb, .delay].contains(k) ? 2.0 : 0.0]) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Divider()
             Button("Duplicate") { _ = try? studio.duplicateClip(clip.id) }
             Button("Delete", role: .destructive) { try? studio.removeClip(clip.id) }

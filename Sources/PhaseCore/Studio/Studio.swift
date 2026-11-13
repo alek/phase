@@ -15,6 +15,9 @@ public final class LiveState: ObservableObject {
     @Published public internal(set) var beat = 0.0
     @Published public internal(set) var masterLevel: Float = 0
     @Published public internal(set) var trackLevels: [String: Float] = [:]
+    @Published public internal(set) var busLevels: [String: Float] = [:]
+    /// Beats of count-in left before a take starts (0 when not counting in).
+    @Published public internal(set) var countIn = 0.0
     @Published public internal(set) var scope: [Float] = []
     /// Pitches held by live input (on-screen keys, computer keyboard, MIDI in), per track id.
     @Published public internal(set) var heldPitches: [String: Set<Int>] = [:]
@@ -176,6 +179,7 @@ public final class Studio: ObservableObject {
         }
         for t in p.tracks.indices { apply(&p.tracks[t].effects) }
         apply(&p.masterEffects)
+        if p.buses != nil { for b in p.buses!.indices { apply(&p.buses![b].effects) } }
         return p
     }
 
@@ -199,6 +203,10 @@ public final class Studio: ObservableObject {
         var levels: [String: Float] = [:]
         for (i, id) in s.trackIDs.enumerated() where i < s.trackPeaks.count { levels[id] = s.trackPeaks[i] }
         live.trackLevels = levels
+        var busLevels: [String: Float] = [:]
+        for (i, id) in s.busIDs.enumerated() where i < s.busPeaks.count { busLevels[id] = s.busPeaks[i] }
+        if busLevels != live.busLevels { live.busLevels = busLevels }
+        if abs(live.countIn - s.countIn) > 0.01 || (s.countIn == 0 && live.countIn != 0) { live.countIn = s.countIn }
         live.scope = s.scope
         var l = Loudness()
         l.momentary = s.lufsMomentary; l.shortTerm = s.lufsShortTerm; l.integrated = s.lufsIntegrated
@@ -285,6 +293,16 @@ public final class Studio: ObservableObject {
     }
 
     public func togglePlay() { live.isPlaying ? stop() : play() }
+
+    /// Starts playing from `beat` exactly when mach host time `hostTime` sounds, so another app on this Mac
+    /// (Basel) can start at the same instant.
+    public func play(from beat: Double, atHostTime hostTime: UInt64) {
+        if recorder.isRecording { recorder.finishTake() }
+        core.send(.playAt(beat: max(0, beat), hostTime: hostTime))
+    }
+
+    /// The beat sounding at a recent host time while playing (nil when stopped).
+    public var clock: TimeAnchor? { core.status.clock }
 
     public func seek(_ beat: Double) {
         // A take can't survive a jump in the timeline: punch out first.
@@ -465,40 +483,75 @@ public final class Studio: ObservableObject {
     // MARK: Effects
 
     /// nil track index = master bus.
-    private func withEffects<T>(_ track: Int?, coalesce: String? = nil, _ body: (inout [EffectSlot], inout Project) throws -> T) rethrows -> T {
+    private func withEffects<T>(_ target: EffectTarget, coalesce: String? = nil, _ body: (inout [EffectSlot], inout Project) throws -> T) rethrows -> T {
         try mutate(coalesce: coalesce) { p in
-            if let t = track {
+            switch target {
+            case .track(let t):
                 var fx = p.tracks[t].effects
                 let r = try body(&fx, &p)
                 p.tracks[t].effects = fx
                 return r
-            } else {
+            case .master:
                 var fx = p.masterEffects
                 let r = try body(&fx, &p)
                 p.masterEffects = fx
+                return r
+            case .bus(let id):
+                let i = p.busIndex(id: id)!
+                var fx = p.buses![i].effects
+                let r = try body(&fx, &p)
+                p.buses![i].effects = fx
                 return r
             }
         }
     }
 
+    /// The chain of a track, bus or the master.
+    public func effects(of target: EffectTarget) -> [EffectSlot] {
+        switch target {
+        case .track(let t): return project.tracks.indices.contains(t) ? project.tracks[t].effects : []
+        case .master: return project.masterEffects
+        case .bus(let id): return project.busIndex(id: id).map { project.buses![$0].effects } ?? []
+        }
+    }
+
+    /// What a chain is called in messages.
+    public func name(of target: EffectTarget) -> String {
+        switch target {
+        case .track(let t): return project.tracks[t].name
+        case .master: return "master"
+        case .bus(let id): return project.busList.first { $0.id == id }.map { "bus \($0.name)" } ?? "bus"
+        }
+    }
+
     @discardableResult
-    public func addEffect(track: Int?, kind: EffectKind, params: [String: Any] = [:], position: Int? = nil) throws -> String {
+    public func addEffect(_ target: EffectTarget, kind: EffectKind, params: [String: Any] = [:], position: Int? = nil) throws -> String {
         let merged = try EffectCatalog.merge(kind, base: EffectCatalog.defaults(kind), changes: params)
-        return withEffects(track) { fx, p in
+        return withEffects(target) { fx, p in
             let slot = EffectSlot(id: p.makeId("fx"), kind: kind, params: merged)
             fx.insert(slot, at: min(max(position ?? fx.count, 0), fx.count))
             return slot.id
         }
     }
 
-    /// Inserts an Audio Unit effect on a track (or the master bus, `track` nil).
     @discardableResult
-    public func addPlugin(track: Int?, _ info: PluginInfo, position: Int? = nil) -> String {
-        withEffects(track) { fx, p in
+    public func addEffect(track: Int?, kind: EffectKind, params: [String: Any] = [:], position: Int? = nil) throws -> String {
+        try addEffect(EffectTarget(track), kind: kind, params: params, position: position)
+    }
+
+    /// Inserts an Audio Unit effect on a track, bus or the master.
+    @discardableResult
+    public func addPlugin(_ target: EffectTarget, _ info: PluginInfo, position: Int? = nil) -> String {
+        withEffects(target) { fx, p in
             let slot = EffectSlot(id: p.makeId("fx"), kind: .plugin, params: [:], plugin: info.ref)
             fx.insert(slot, at: min(max(position ?? fx.count, 0), fx.count))
             return slot.id
         }
+    }
+
+    @discardableResult
+    public func addPlugin(track: Int?, _ info: PluginInfo, position: Int? = nil) -> String {
+        addPlugin(EffectTarget(track), info, position: position)
     }
 
     /// Finds an installed plugin by name ("Valhalla", "AUDelay", "FabFilter Pro-Q 3"…).
@@ -538,30 +591,38 @@ public final class Studio: ObservableObject {
         capturePluginStates()
     }
 
-    public func effectIndex(track: Int?, ref: Any?) throws -> Int {
-        let fx = track.map { project.tracks[$0].effects } ?? project.masterEffects
+    public func effectIndex(_ target: EffectTarget, ref: Any?) throws -> Int {
+        let fx = effects(of: target)
         if let n = ref as? NSNumber, !(ref is Bool), fx.indices.contains(n.intValue) { return n.intValue }
         if let s = ref as? String {
             if let i = fx.firstIndex(where: { $0.id == s }) { return i }
             if let i = fx.firstIndex(where: { $0.kind.rawValue == s.lowercased() }) { return i }
             if let i = fx.firstIndex(where: { $0.plugin?.name.lowercased() == s.lowercased() }) { return i }
         }
-        throw StudioError("No effect '\(ref ?? "nil")' on \(track.map { project.tracks[$0].name } ?? "master"). Effects: \(fx.enumerated().map { "\($0.offset): \($0.element.id) \($0.element.kind.rawValue)" }.joined(separator: ", ")).")
+        throw StudioError("No effect '\(ref ?? "nil")' on \(name(of: target)). Effects: \(fx.enumerated().map { "\($0.offset): \($0.element.id) \($0.element.kind.rawValue)" }.joined(separator: ", ")).")
     }
 
-    public func updateEffect(track: Int?, index: Int, params: [String: Any] = [:], enabled: Bool? = nil, coalesce: String? = nil) throws {
-        let current = track.map { project.tracks[$0].effects[index] } ?? project.masterEffects[index]
+    public func effectIndex(track: Int?, ref: Any?) throws -> Int { try effectIndex(EffectTarget(track), ref: ref) }
+
+    public func updateEffect(_ target: EffectTarget, index: Int, params: [String: Any] = [:], enabled: Bool? = nil, coalesce: String? = nil) throws {
+        let current = effects(of: target)[index]
         if current.kind == .plugin, !params.isEmpty { try setPluginParameters(slot: current.id, params) }
         let merged = current.kind == .plugin ? current.params : try EffectCatalog.merge(current.kind, base: current.params, changes: params)
-        withEffects(track, coalesce: coalesce) { fx, _ in
+        withEffects(target, coalesce: coalesce) { fx, _ in
             fx[index].params = merged
             if let enabled { fx[index].enabled = enabled }
         }
     }
 
-    public func removeEffect(track: Int?, index: Int) {
-        withEffects(track) { fx, _ in _ = fx.remove(at: index) }
+    public func updateEffect(track: Int?, index: Int, params: [String: Any] = [:], enabled: Bool? = nil, coalesce: String? = nil) throws {
+        try updateEffect(EffectTarget(track), index: index, params: params, enabled: enabled, coalesce: coalesce)
     }
+
+    public func removeEffect(_ target: EffectTarget, index: Int) {
+        withEffects(target) { fx, _ in _ = fx.remove(at: index) }
+    }
+
+    public func removeEffect(track: Int?, index: Int) { removeEffect(EffectTarget(track), index: index) }
 
     // MARK: Mastering
 
@@ -585,7 +646,7 @@ public final class Studio: ObservableObject {
             (.width, ["width": 1.1, "monoBass": 120]),
             (.limiter, ["gain": 3, "ceiling": -1, "release": 120]),
         ]
-        withEffects(nil) { fx, p in
+        withEffects(.master) { fx, p in
             for (kind, params) in chain where !have.contains(kind) {
                 var merged = EffectCatalog.defaults(kind)
                 for (k, v) in params { merged[k] = v }
@@ -625,8 +686,10 @@ public final class Studio: ObservableObject {
         return (before, after, gain)
     }
 
-    public func moveEffect(track: Int?, index: Int, by delta: Int) {
-        withEffects(track) { fx, _ in
+    public func moveEffect(track: Int?, index: Int, by delta: Int) { moveEffect(EffectTarget(track), index: index, by: delta) }
+
+    public func moveEffect(_ target: EffectTarget, index: Int, by delta: Int) {
+        withEffects(target) { fx, _ in
             let to = index + delta
             guard fx.indices.contains(to) else { return }
             fx.swapAt(index, to)

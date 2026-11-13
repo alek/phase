@@ -11,8 +11,13 @@ struct PianoRollView: View {
     var body: some View {
         if let id = studio.selectedClipID, let loc = studio.project.clipLocation(id: id) {
             let track = studio.project.tracks[loc.track]
-            PianoRoll(clip: track.clips[loc.clip], track: track)
-                .id(id)
+            if track.clips[loc.clip].audio != nil {
+                AudioClipEditor(clip: track.clips[loc.clip], track: track)
+                    .id(id)
+            } else {
+                PianoRoll(clip: track.clips[loc.clip], track: track)
+                    .id(id)
+            }
         } else {
             VStack(spacing: 8) {
                 Text("No clip selected").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.ink)
