@@ -7,6 +7,7 @@ final class TrackProcessor {
     let id: String
     var patch: SynthPatch
     var events: [CompiledEvent] = []
+    var audioClips: [CompiledAudioClip] = []
     var cursor = 0
     var pendingOffs: [(end: Double, tag: Int)] = []
     var voices: [Voice] = (0..<TrackProcessor.maxVoices).map { _ in Voice() }
@@ -44,7 +45,7 @@ final class TrackProcessor {
 
     deinit { mixL.deallocate(); mixR.deallocate() }
 
-    func load(_ t: CompiledTrack, ctx: RenderContext, beat: Double) {
+    func load(_ t: CompiledTrack, ctx: RenderContext, beat: Double, plugins: [String: PluginRender] = [:]) {
         if t.patch.engine != patch.engine || t.patch.voice.mode != patch.voice.mode {
             for v in voices { v.kill() }
             monoStack.removeAll(keepingCapacity: true)
@@ -56,6 +57,7 @@ final class TrackProcessor {
         if !playInternal { for v in voices { v.release(engine: patch.engine) } }
         patch = t.patch
         events = t.events
+        audioClips = t.audioClips
         seek(beat)
         targetGain = t.gain
         pan = t.pan
@@ -66,6 +68,7 @@ final class TrackProcessor {
             let proc = effects.first(where: { $0.id == slot.id && $0.kind == slot.kind })?.proc
                 ?? makeEffect(slot.kind, sr: ctx.sampleRate)
             proc.update(slot, ctx: ctx)
+            if let pf = proc as? PluginFX { pf.render = plugins[slot.id] }
             next.append((slot.id, slot.kind, slot.enabled, proc))
         }
         effects = next
@@ -184,6 +187,31 @@ final class TrackProcessor {
         for v in voices where v.active && v.pitch == pitch { v.release(engine: patch.engine) }
     }
 
+    /// Mixes the audio clips under [from, from + n samples) into mixL/mixR, with short fades at
+    /// the clip edges so cuts don't click.
+    private func renderAudio(_ n: Int, from: Double, ctx: RenderContext) {
+        let bps = ctx.tempo / 60 / ctx.sampleRate, spb = 60 / ctx.tempo
+        let end = from + Double(n) * bps
+        let fade = 0.003 // seconds
+        for c in audioClips where c.end > from && c.start < end {
+            let d = c.data, rate = d.sampleRate, ptr = d.samples
+            for i in 0..<n {
+                let beat = from + Double(i) * bps
+                guard beat >= c.start && beat < c.end else { continue }
+                let t = (beat - c.start) * spb
+                let pos = (t + c.offset) * rate
+                guard pos >= 0 else { continue }
+                let k = Int(pos)
+                guard k < d.count else { break }
+                let f = Float(pos - Double(k))
+                var s = ptr[k] + (ptr[k + 1] - ptr[k]) * f
+                let edge = min(t, (c.end - beat) * spb)
+                if edge < fade { s *= Float(edge / fade) }
+                mixL[i] += s; mixR[i] += s
+            }
+        }
+    }
+
     /// Releases every note held on the current MIDI target.
     func flushMIDI(panic: Bool = false) {
         guard let target = midiTarget, let sender = midiSender else { midiHeld.removeAll(keepingCapacity: true); return }
@@ -199,12 +227,14 @@ final class TrackProcessor {
         for v in voices { v.release(engine: patch.engine) }
     }
 
-    /// Renders voices + insert effects into mixL/mixR. Returns false if fully silent and idle.
-    func render(_ n: Int, ctx: RenderContext) {
+    /// Renders voices, audio clips (when `audioBeat`, the transport position at the block start,
+    /// is given) and insert effects into mixL/mixR.
+    func render(_ n: Int, ctx: RenderContext, audioBeat: Double? = nil) {
         for i in 0..<n { mixL[i] = 0; mixR[i] = 0 }
         for v in voices where v.active {
             v.render(n, patch: patch, ctx: ctx, outL: mixL, outR: mixR)
         }
+        if let b = audioBeat, !audioClips.isEmpty { renderAudio(n, from: b, ctx: ctx) }
         for fx in effects where fx.enabled {
             fx.proc.process(mixL, mixR, n)
         }

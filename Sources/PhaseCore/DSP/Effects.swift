@@ -15,7 +15,20 @@ func makeEffect(_ kind: EffectKind, sr: Double) -> EffectProcessor {
     case .reverb: return ReverbFX(sr: sr)
     case .eq: return EQFX()
     case .compressor: return CompressorFX(sr: sr)
+    case .limiter: return LimiterFX(sr: sr)
+    case .width: return WidthFX(sr: sr)
+    case .plugin: return PluginFX()
     case .autofilter: return AutoFilterFX(sr: sr)
+    case .parametric: return ParametricEQFX(sr: sr)
+    case .multiband: return MultibandFX(sr: sr)
+    case .glue: return GlueFX(sr: sr)
+    case .deesser: return DeesserFX(sr: sr)
+    case .tape: return TapeFX(sr: sr)
+    case .exciter: return ExciterFX(sr: sr)
+    case .transient: return TransientFX(sr: sr)
+    case .gate: return GateFX(sr: sr)
+    case .clipper: return ClipperFX(sr: sr)
+    case .utility: return UtilityFX(sr: sr)
     }
 }
 

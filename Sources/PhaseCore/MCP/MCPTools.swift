@@ -68,6 +68,31 @@ public final class MCPTools {
     5. transport play to let the user listen; analyze_mix to check levels/clipping/spectral balance objectively since you cannot hear; export_audio to write a WAV.
     Drum tracks use General MIDI notes: 36 kick, 37 rim, 38 snare, 39 clap, 42 closed hat, 44 pedal hat, 46 open hat, 41/45/48 toms, 49 crash, 51 ride, 56 cowbell.
     Tracks can drive external MIDI gear (list_midi_devices, set_midi_output).
+    Plugin chains: every track and the master bus also take the Audio Unit effects installed on the Mac (list_plugins, add_plugin, \
+    plugin_params, then update_effect params by parameter name). Mastering: master add_chain, then master match_loudness with a \
+    target (-14 LUFS for streaming); analyze_mix reports integrated LUFS and true peak. Production effects for any chain: parametric \
+    (6-band EQ, stereo/mid/side), multiband, glue (bus compressor), deesser, tape, exciter, transient, gate, clipper (before the \
+    limiter), utility (gain, polarity, mono, DC). export_audio bit_depth 16 dithers for CD/distribution.
+    Instrumental and score writing (chamber, orchestral, film-score cues): start with add_ensemble (industrial_chamber for \
+    brass pulse, prepared piano and steel; brass_choir; string_orchestra; minimalist) or presets from the Piano, Brass, Strings, Winds, \
+    Metal and Orchestral Perc categories (list_presets gives each instrument's range; keep parts inside it). Build the piece from one short \
+    motif: state it, then develop_motif (transpose, invert, retrograde, augment, fragment, sequence) across sections and instruments. \
+    Drive it with add_pulse (steady repeated notes or chords with accents like "3+3+2", a velocity ramp for crescendo, rate_end to \
+    tighten, process additive for Glass-like growth). Give the form an arc: sparse opening, pulse entering, layers added, a climax with \
+    brass and steel, then release; transform_notes dynamics ramps shape each phrase. Metal and prepared piano work as rhythm and colour, \
+    bowed and scraped presets as long tension; hold notes for bow/scrape presets (they sound while held).
+    Recording: audio tracks capture one input channel each, MIDI tracks capture incoming notes (optionally one MIDI channel each); \
+    arm_track, then record start/stop. Takes are placed in sync with the sequence and the MIDI sent out (list_audio_inputs). \
+    To print external synths: give each MIDI track a set_midi_output, add an audio track per synth input with source = that MIDI track, \
+    calibrate_recording once with a percussive sound, turn the loop on over the part, then record start with arm_synths and stop after two passes.
+    Every track has an About page. Whenever you create a track or write its part, set key and about (add_track or update_track): \
+    the key or scale(s) the part is in, why that key (how it sits against the other tracks' chords, borrowed or outside notes, \
+    modulations), and what the part does in the song. Keep it to a few short lines, and update it when you change the part. \
+    get_track's detected_keys shows what the notes actually fit.
+    Base harmony on the song as written: analyze_harmony reads every track's notes step by step (the chord sounding, \
+    the notes each part plays, the song key), and get_project with include_notes or get_clip gives exact notes. \
+    After writing a pitched part, give it a fretboard chart with set_fretboard (the chords it plays over, at song beats, \
+    each with a scale) so the user can see what to play over it on the Harmony tab's fretboard; get_fretboard shows what is on screen.
     Every edit is undoable (history tool).
     """
 
@@ -132,7 +157,13 @@ public final class MCPTools {
     // MARK: Serialization
 
     func effectJSON(_ e: EffectSlot) -> JSONDict {
-        ["id": e.id, "kind": e.kind.rawValue, "enabled": e.enabled, "params": e.params.mapValues(r4)]
+        var d: JSONDict = ["id": e.id, "kind": e.kind.rawValue, "enabled": e.enabled, "params": e.params.mapValues(r4)]
+        if let p = e.plugin {
+            d["plugin"] = p.name
+            d["manufacturer"] = p.manufacturer
+            d["status"] = studio.plugins.failures[e.id].map { "failed: \($0)" } ?? (studio.plugins.renders[e.id] != nil ? "loaded" : "loading")
+        }
+        return d
     }
 
     func noteJSON(_ n: Note) -> JSONDict {
@@ -142,8 +173,20 @@ public final class MCPTools {
     func clipJSON(_ c: Clip, notes: Bool) -> JSONDict {
         var d: JSONDict = ["id": c.id, "name": c.name, "start": r4(c.start), "length": r4(c.length), "end": r4(c.end), "note_count": c.notes.count]
         if notes { d["notes"] = c.notes.map(noteJSON) }
+        if let a = c.audio { d["audio_file"] = a.file; d["audio_offset_seconds"] = r4(a.offset) }
         if !c.notes.isEmpty {
             d["pitch_range"] = "\(MusicTheory.noteName(c.notes.map(\.pitch).min()!))–\(MusicTheory.noteName(c.notes.map(\.pitch).max()!))"
+        }
+        return d
+    }
+
+    /// An audio input device by name (case-insensitive, exact or partial).
+    func inputDevice(_ query: String) throws -> AudioInputDevice {
+        let r = studio.recorder
+        r.refreshDevices()
+        let q = query.lowercased()
+        guard let d = r.devices.first(where: { $0.name.lowercased() == q }) ?? r.devices.first(where: { $0.name.lowercased().contains(q) }) else {
+            throw StudioError("No input device matching '\(query)'. Devices: \(r.devices.map(\.name).joined(separator: ", ")).")
         }
         return d
     }
@@ -151,7 +194,19 @@ public final class MCPTools {
     func trackJSON(_ t: Track, index: Int, notes: Bool) -> JSONDict {
         ["id": t.id, "index": index, "name": t.name, "engine": t.patch.engine.rawValue, "volume_db": r1(t.volumeDb), "pan": r4(t.pan),
          "mute": t.mute, "solo": t.solo, "effects": t.effects.map(effectJSON), "clips": t.clips.map { clipJSON($0, notes: notes) },
-         "midi_out": t.midiOut.map(routeJSON) ?? NSNull()]
+         "midi_out": t.midiOut.map(routeJSON) ?? NSNull(), "kind": t.isAudio ? "audio" : "instrument",
+         "audio_input_channel": t.audioInput.flatMap { $0.isAssigned ? $0.channel + 1 : nil } ?? NSNull(),
+         "audio_input_device": t.isAudio ? (studio.recorder.inputDevice(of: t)?.name ?? NSNull()) as Any : NSNull(), "midi_in_channel": t.midiInChannel ?? NSNull(),
+         "armed": studio.recorder.isArmed(t.id), "key": t.key ?? NSNull(), "about": t.about ?? NSNull(), "chart": t.chart.map(chartJSON) ?? NSNull(),
+         "detected_keys": HarmonicSpace.keys(of: t).map { "\($0.scale.name) (\(Int(($0.fit * 100).rounded()))% of notes)" }]
+    }
+
+    func chartJSON(_ c: HarmonyChart) -> JSONDict {
+        ["marks": c.marks.map { m -> JSONDict in
+            var d: JSONDict = ["beat": m.beat, "chord": m.chord]
+            if let sc = m.scale { d["scale"] = sc }
+            return d
+        }, "loop": c.loop ?? NSNull()]
     }
 
     func routeJSON(_ r: MIDIRoute) -> JSONDict {
@@ -255,8 +310,12 @@ public final class MCPTools {
             self.describe(engine: a.str("engine").flatMap(EngineKind.init(rawValue:)))
         }
 
-        tool("list_presets", "List factory synth presets with their engine and category.", O([:]), readOnly: true) { _ in
-            Presets.all.map { ["name": $0.name, "engine": $0.patch.engine.rawValue, "category": $0.category] as JSONDict }
+        tool("list_presets", "List factory synth presets with their engine, category, and for instruments the comfortable written range (keep parts inside it).", O([:]), readOnly: true) { _ in
+            Presets.all.map { pr -> JSONDict in
+                var d: JSONDict = ["name": pr.name, "engine": pr.patch.engine.rawValue, "category": pr.category]
+                if let r = pr.range { d["range"] = "\(MusicTheory.noteName(r.lowerBound))–\(MusicTheory.noteName(r.upperBound))" }
+                return d
+            }
         }
 
         // ---- Project
@@ -270,7 +329,9 @@ public final class MCPTools {
         tool("set_song", "Change song-level settings: name, tempo, time signature, master volume, and loop region (in beats).",
              O(["name": S("Project name"), "tempo": N("BPM 20–300"), "beats_per_bar": I("1–16"), "beat_unit": I("2, 4, 8 or 16"),
                 "master_volume_db": N("-60 to +6"), "loop_enabled": B("Loop playback between loop_start and loop_end"),
-                "loop_start": N("Loop start beat"), "loop_end": N("Loop end beat")])) { a in
+                "loop_start": N("Loop start beat"), "loop_end": N("Loop end beat"),
+                "loop_whole_song": B("Loop every bar of the song and keep following it as it grows (the default for new projects)")])) { a in
+            if a.bool("loop_whole_song") == true { s.loopWholeSong() }
             s.mutate { p in
                 if let v = a.str("name") { p.name = v }
                 if let v = a.num("tempo") { p.tempo = clampD(v, 20, 300) }
@@ -278,21 +339,25 @@ public final class MCPTools {
                 if let v = a.int("beat_unit"), [2, 4, 8, 16].contains(v) { p.beatUnit = v }
                 if let v = a.num("master_volume_db") { p.masterVolumeDb = clampD(v, -60, 6) }
                 if let v = a.bool("loop_enabled") { p.loopEnabled = v }
-                if let v = a.num("loop_start") { p.loopStart = max(0, v) }
-                if let v = a.num("loop_end") { p.loopEnd = max(p.loopStart + 0.25, v) }
+                if let v = a.num("loop_start") { p.loopStart = max(0, v); p.loopFollowsSong = false }
+                if let v = a.num("loop_end") { p.loopEnd = max(p.loopStart + 0.25, v); p.loopFollowsSong = false }
             }
             let p = s.project
             return ["name": p.name, "tempo": p.tempo, "time_signature": "\(p.beatsPerBar)/\(p.beatUnit)", "master_volume_db": p.masterVolumeDb,
-                    "loop": ["enabled": p.loopEnabled, "start": p.loopStart, "end": p.loopEnd]] as JSONDict
+                    "loop": ["enabled": p.loopEnabled, "start": p.loopStart, "end": p.loopEnd, "follows_song": p.loopFollowsSong == true]] as JSONDict
         }
 
-        tool("transport", "Control playback so the user can listen: play (optionally from a beat), stop, toggle, seek, or rewind to the loop/song start.",
+        tool("transport", "Control playback so the user can listen: play (optionally from a beat), stop, toggle, seek, or rewind to the start of the song.",
              O(["action": E(["play", "stop", "toggle", "seek", "rewind"], "Transport action"), "beat": N("Beat position for play/seek")], ["action"])) { a in
             switch a.str("action") ?? "" {
-            case "play": s.play(from: a.num("beat"))
+            case "play":
+                s.play(from: a.num("beat"))
+                if let b = a.num("beat") { s.revealBeat(b) }
             case "stop": s.stop()
             case "toggle": s.togglePlay()
-            case "seek": s.seek(a.num("beat") ?? 0)
+            case "seek":
+                s.seek(a.num("beat") ?? 0)
+                s.revealBeat(a.num("beat") ?? 0)
             case "rewind": s.returnToStart()
             default: throw StudioError("action must be play, stop, toggle, seek or rewind.")
             }
@@ -324,25 +389,30 @@ public final class MCPTools {
         tool("add_track", "Create a new synth track. Choose a preset (see list_presets) and/or an engine. Returns the new track id.",
              O(["name": S("Track name (defaults to preset or engine name)"), "preset": S("Factory preset name, e.g. \"Acid Bass\", \"808 Kit\", \"FM E-Piano\""),
                 "engine": E(EngineKind.allCases.map(\.rawValue), "Synth engine (ignored if it matches the preset's)"),
-                "volume_db": N("Fader level, -60..+6 (default -6)"), "pan": N("-1 left .. 1 right")])) { a in
+                "volume_db": N("Fader level, -60..+6 (default -6)"), "pan": N("-1 left .. 1 right"),
+                "key": S("Key or scale(s) the part will be in, e.g. \"A minor\" or \"D dorian → F lydian\""),
+                "about": S("A few short lines for the track's About page: why this key, how it relates to the other tracks' harmony, and the part's role. Plain text; lines starting with \"- \" become bullets.")])) { a in
             let engine = try a.str("engine").map { e -> EngineKind in
                 guard let k = EngineKind(rawValue: e.lowercased()) else { throw StudioError("Unknown engine '\(e)'.") }
                 return k
             }
             let id = try s.addTrack(name: a.str("name"), engine: engine, preset: a.str("preset"))
             let i = try s.trackIndex(id)
-            if a["volume_db"] != nil || a["pan"] != nil {
+            if a["volume_db"] != nil || a["pan"] != nil || a["key"] != nil || a["about"] != nil {
                 s.updateTrack(i) { t in
                     if let v = a.num("volume_db") { t.volumeDb = clampD(v, -60, 6) }
                     if let v = a.num("pan") { t.pan = clampD(v, -1, 1) }
+                    if let v = a.str("key") { t.key = v.isEmpty ? nil : v }
+                    if let v = a.str("about") { t.about = v.isEmpty ? nil : v }
                 }
             }
             let tr = s.project.tracks[i]
             return ["track_id": id, "name": tr.name, "engine": tr.patch.engine.rawValue, "index": i] as JSONDict
         }
 
-        tool("update_track", "Change a track's name, fader, pan, mute/solo, color, or position in the track list.",
+        tool("update_track", "Change a track's name, fader, pan, mute/solo, color, position in the track list, or its key and About text.",
              O(["track": trackRef, "name": S("New name"), "volume_db": N("-60..+6"), "pan": N("-1..1"), "mute": B("Mute"), "solo": B("Solo"),
+                "key": S("Key or scale(s) of the part (\"\" clears)"), "about": S("About text: why this key, harmonic relation to other tracks, role (\"\" clears)"),
                 "color": I("Color index 0–7"), "index": I("Move the track to this position")], ["track"])) { a in
             var i = try s.trackIndex(a["track"])
             s.updateTrack(i) { t in
@@ -352,6 +422,8 @@ public final class MCPTools {
                 if let v = a.bool("mute") { t.mute = v }
                 if let v = a.bool("solo") { t.solo = v }
                 if let v = a.int("color") { t.colorIndex = ((v % 8) + 8) % 8 }
+                if let v = a.str("key") { t.key = v.isEmpty ? nil : v }
+                if let v = a.str("about") { t.about = v.isEmpty ? nil : v }
             }
             if let to = a.int("index") {
                 s.moveTrack(from: i, to: to)
@@ -402,6 +474,143 @@ public final class MCPTools {
             return ["track": s.project.tracks[i].id, "midi_out": self.routeJSON(route)] as JSONDict
         }
 
+        // ---- Recording
+        tool("list_audio_inputs", "List audio input devices (USB interfaces, the built-in mic…), the audio tracks with the device and channel each records, the selected device's channels (with current peak level and the audio tracks recording each), which tracks are armed, the recording offset, and where takes are saved.",
+             O([:]), readOnly: true) { _ in
+            let r = s.recorder
+            r.refreshDevices()
+            let levels = r.levels
+            let audioTracks = s.project.tracks.filter(\.isAudio).map { t -> JSONDict in
+                var d: JSONDict = ["id": t.id, "name": t.name]
+                d["input_channel"] = t.audioInput.flatMap { $0.isAssigned ? $0.channel + 1 : nil } ?? NSNull()
+                d["device"] = r.inputDevice(of: t)?.name ?? NSNull()
+                // The interface it was set to, when that one isn't connected (it records from `device` meanwhile).
+                d["device_missing"] = r.inputMissing(t) ? (t.audioInput?.deviceName ?? "unknown") : NSNull()
+                return d
+            }
+            return [
+                "devices": r.devices.map { ["name": $0.name, "channels": $0.channels, "sample_rate": $0.sampleRate] as JSONDict },
+                "selected": r.device.map { d in
+                    ["name": d.name, "channels": (0..<d.channels).map { c in
+                        ["channel": c + 1, "label": d.label(c),
+                         "peak_db": c < levels.count ? r1(gainToDb(Double(levels[c]))) : NSNull(),
+                         "tracks": r.tracks(for: c).map(\.id),
+                         "synth_from": r.tracks(for: c).first?.audioInput?.source ?? NSNull()] as JSONDict }] as JSONDict } ?? NSNull(),
+                "armed": s.project.tracks.filter { r.isArmed($0.id) }.map { ["id": $0.id, "name": $0.name, "kind": $0.isAudio ? "audio" : "midi"] as JSONDict },
+                "audio_tracks": audioTracks,
+                "recording": r.isRecording,
+                "synth_tracks": r.synthTracks.map { t -> JSONDict in
+                    ["id": t.id, "name": t.name, "input_channel": (t.audioInput?.channel ?? 0) + 1, "records_synth_of": t.audioInput?.source ?? NSNull()]
+                },
+                "mute_midi_after_take": r.muteSourcesAfterTake,
+                "loop": s.project.loopEnabled ? ["start": s.project.loopStart, "end": s.project.loopEnd] as JSONDict : NSNull(),
+                "offset_ms": r.offsetMs,
+                "input_latency_ms": r.inputLatency.map { r1($0 * 1000) } ?? NSNull(),
+                "output_latency_ms": r1(s.core.outputLatency * 1000),
+                "folder": r.recordingsFolder().path,
+                "note": r.message ?? NSNull(),
+            ] as JSONDict
+        }
+
+        tool("set_audio_input", "Choose the audio input device the Record tab shows, and that new audio tracks record from (case-insensitive, partial match). Each audio track keeps its own device, so tracks on different interfaces record together.",
+             O(["device": S("Device name from list_audio_inputs")], ["device"])) { a in
+            let d = try self.inputDevice(a.str("device") ?? "")
+            s.recorder.select(d)
+            return ["device": d.name, "channels": d.channels] as JSONDict
+        }
+
+        tool("add_audio_track", "Add an audio track that records one input channel of an audio interface (default: the selected device); without channel it has no input until arm_track sets input_channel/device. Arm it with arm_track, then record. For an external synth driven by a MIDI track (set_midi_output) and wired back into this input, pass source: that MIDI track then plays during takes and is muted after (no doubling).",
+             O(["channel": I("Input channel, 1-based (omit for a track with no input yet)"), "name": S("Track name (defaults to the channel's name, or '<source> audio')"),
+                "device": S("Input device name from list_audio_inputs (partial match; default the selected one)"),
+                "source": S("MIDI track (id or name) whose external synth is plugged into this input")])) { a in
+            let ch = a.int("channel")
+            if let ch, ch < 1 { throw StudioError("channel must be 1 or more.") }
+            let src = try a["source"].map { s.project.tracks[try s.trackIndex($0)] }
+            if let src, src.isAudio { throw StudioError("\(src.name) is an audio track; source must be a MIDI track.") }
+            let dev = try a.str("device").map { try self.inputDevice($0) } ?? s.recorder.device
+            if let dev, let ch, ch > dev.channels { throw StudioError("\(dev.name) has \(dev.channels) input channel\(dev.channels == 1 ? "" : "s").") }
+            let id = s.addAudioTrack(channel: ch.map { $0 - 1 }, name: a.str("name") ?? src.map { "\($0.name) audio" } ?? ch.flatMap { dev?.label($0 - 1) }, device: dev)
+            if let src { s.updateTrack(try s.trackIndex(id)) { $0.audioInput?.source = src.id } }
+            return ["track_id": id, "source": src?.id ?? NSNull()] as JSONDict
+        }
+
+        tool("arm_track", "Arm or disarm a track for recording. Audio tracks record their input channel; other tracks record MIDI input and play it live. midi_channel limits a MIDI track to one incoming channel (0 = any), so several devices or channels record onto separate tracks at once.",
+             O(["track": trackRef, "armed": B("Default true"), "midi_channel": I("MIDI tracks: 1–16, or 0 for any channel"),
+                "input_channel": I("Audio tracks: input channel, 1-based"),
+                "device": S("Audio tracks: input device name from list_audio_inputs (partial match)"),
+                "source": S("Audio tracks: MIDI track whose external synth feeds this input (\"\" = none, e.g. a guitar)")], ["track"])) { a in
+            let i = try s.trackIndex(a["track"])
+            let t = s.project.tracks[i]
+            if let ch = a.int("midi_channel") {
+                guard !t.isAudio else { throw StudioError("\(t.name) is an audio track; use input_channel.") }
+                s.updateTrack(i) { $0.midiInChannel = (1...16).contains(ch) ? ch : nil }
+            }
+            if a.int("input_channel") != nil || a.str("device") != nil {
+                guard t.isAudio else { throw StudioError("\(t.name) is not an audio track; use midi_channel.") }
+                let dev = try a.str("device").map { try self.inputDevice($0) } ?? s.recorder.inputDevice(of: t) ?? s.recorder.device
+                let ch = max(a.int("input_channel") ?? (t.audioInput?.channel ?? 0) + 1, 1) - 1
+                if let dev {
+                    if ch >= dev.channels { throw StudioError("\(dev.name) has \(dev.channels) input channel\(dev.channels == 1 ? "" : "s").") }
+                    s.recorder.setInput(t.id, device: dev, channel: ch)
+                } else {
+                    s.updateTrack(i) { $0.audioInput?.channel = ch }
+                }
+            }
+            if let ref = a.str("source") {
+                guard t.isAudio else { throw StudioError("\(t.name) is not an audio track; source is for audio tracks.") }
+                let src = ref.isEmpty ? nil : s.project.tracks[try s.trackIndex(ref)]
+                if let src, src.isAudio { throw StudioError("\(src.name) is an audio track; source must be a MIDI track.") }
+                s.updateTrack(i) { $0.audioInput?.source = src?.id }
+            }
+            let arm = a.bool("armed") ?? true
+            if arm, let input = s.project.tracks[i].audioInput, !input.isAssigned {
+                throw StudioError("\(t.name) has no input yet: pass input_channel (and device).")
+            }
+            s.recorder.setArmed(t.id, arm)
+            return self.trackJSON(s.project.tracks[i], index: i, notes: false)
+        }
+
+        tool("calibrate_recording", "Measure the real delay between the timeline and an audio input, and set the recording offset to cancel it. Plays five short notes on a track (through its MIDI output, so an external synth's own delay is included) and listens on the input channel. Use a percussive sound and a healthy level.",
+             O(["track": trackRef, "input_channel": I("Input channel, 1-based (default 1)")], ["track"])) { a in
+            let i = try s.trackIndex(a["track"])
+            let ch = max(1, a.int("input_channel") ?? 1) - 1
+            let r = s.recorder
+            let result: Result<[Double], StudioError> = await withCheckedContinuation { cont in
+                r.calibrate(channel: ch, trackID: s.project.tracks[i].id) { cont.resume(returning: $0) }
+            }
+            switch result {
+            case .success(let ms): return ["offset_ms": r.offsetMs, "delays_ms": ms.map(r1)] as JSONDict
+            case .failure(let e): throw e
+            }
+        }
+
+        tool("record", """
+            Start or stop recording on the armed tracks, in sync with playback and MIDI output. start begins a take from the playhead (and starts playback); \
+            punch_out ends the take but keeps playing; stop ends the take and stops. Takes land as clips: audio on audio tracks, notes on MIDI tracks. \
+            With the loop on (set_song loop_enabled), the take wraps with the loop and every pass is laid onto the loop region, keeping the last, \
+            so the audio loops exactly like the MIDI; record two passes for a seamless loop (the second starts with the first's release tail). \
+            Audio tracks with a synth source unmute that MIDI track for the take and mute it afterwards (mute_midi_after).
+            """,
+             O(["action": E(["start", "punch_out", "stop"], "What to do"), "from_beat": N("start: move the playhead here first"),
+                "arm_synths": B("start: first arm every audio track that records a synth (source set)"),
+                "mute_midi_after": B("Mute the MIDI tracks whose synths were recorded once the take ends (default on; remembered)")], ["action"])) { a in
+            let r = s.recorder
+            if let v = a.bool("mute_midi_after") { r.muteSourcesAfterTake = v }
+            switch a.str("action") {
+            case "start":
+                if a.bool("arm_synths") == true { r.armSynths(true) }
+                if let b = a.num("from_beat"), !r.isRecording { s.seek(b) }
+                r.startTake()
+                if !r.isRecording { throw StudioError(r.message ?? "Could not start recording.") }
+                return ["recording": true, "armed": s.project.tracks.filter { r.isArmed($0.id) }.map(\.name)] as JSONDict
+            case "punch_out":
+                r.finishTake()
+            default:
+                s.stop()
+            }
+            return ["recording": false, "result": r.message ?? NSNull()] as JSONDict
+        }
+
         tool("duplicate_track", "Copy a track (synth, effects and clips) to a new track right below it.", O(["track": trackRef], ["track"])) { a in
             let i = try s.trackIndex(a["track"])
             return ["track_id": s.duplicateTrack(i)] as JSONDict
@@ -443,7 +652,46 @@ public final class MCPTools {
             return ["effect_id": id, "chain": fx.map(self.effectJSON)] as JSONDict
         }
 
-        tool("update_effect", "Change an effect's parameters or bypass it.",
+        tool("list_plugins", "List the Audio Unit effects installed on this Mac (name and manufacturer), for add_plugin.",
+             O(["filter": S("Only names or manufacturers containing this")]), readOnly: true) { a in
+            let q = a.str("filter")?.lowercased()
+            let all = PluginHost.available().filter { q == nil || "\($0.manufacturer) \($0.name)".lowercased().contains(q!) }
+            return ["plugins": all.map { ["name": $0.name, "manufacturer": $0.manufacturer] as JSONDict }, "count": all.count] as JSONDict
+        }
+
+        tool("add_plugin", "Insert an Audio Unit effect (from list_plugins) on a track or the master bus. It loads in the background; plugin_params lists its parameters once loaded, and update_effect params set them by name or identifier. Its settings are saved with the project.",
+             O(["target": targetRef, "plugin": S("Plugin name, optionally with manufacturer (partial match)"),
+                "position": I("Insert position in the chain (default: end)")], ["target", "plugin"])) { a in
+            let target = try self.effectTarget(a["target"])
+            let info = try s.findPlugin(a.str("plugin") ?? "")
+            let id = s.addPlugin(track: target, info, position: a.int("position"))
+            // Give it a moment to load so the reply can say whether it did.
+            for _ in 0..<30 where s.plugins.renders[id] == nil && s.plugins.failures[id] == nil {
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let fx = target.map { s.project.tracks[$0].effects } ?? s.project.masterEffects
+            return ["effect_id": id, "chain": fx.map(self.effectJSON)] as JSONDict
+        }
+
+        tool("plugin_params", "List a loaded plugin's parameters: identifier, name, current value (and as text), range and unit. Set them with update_effect params.",
+             O(["target": targetRef, "effect": ["type": ["string", "integer"], "description": "Effect id, plugin name, or chain index"],
+                "filter": S("Only parameters whose name contains this")], ["target", "effect"]), readOnly: true) { a in
+            let target = try self.effectTarget(a["target"])
+            let idx = try s.effectIndex(track: target, ref: a["effect"])
+            let slot = (target.map { s.project.tracks[$0].effects } ?? s.project.masterEffects)[idx]
+            let q = a.str("filter")?.lowercased()
+            let params = try s.pluginParameters(slot: slot.id).filter { q == nil || $0.displayName.lowercased().contains(q!) }
+            return ["plugin": slot.title, "parameters": params.prefix(200).map { p -> JSONDict in
+                var d: JSONDict = ["identifier": p.identifier, "name": p.displayName, "value": r4(Double(p.value)),
+                                   "min": r4(Double(p.minValue)), "max": r4(Double(p.maxValue)), "unit": p.unitName ?? ""]
+                let text = p.string(fromValue: nil)
+                if !text.isEmpty { d["text"] = text }
+                if let names = p.valueStrings, !names.isEmpty { d["choices"] = names }
+                return d
+            }, "count": params.count] as JSONDict
+        }
+
+        tool("update_effect", "Change an effect's parameters or bypass it. For a plugin, params are its parameters by name or identifier (see plugin_params).",
              O(["target": targetRef, "effect": ["type": ["string", "integer"], "description": "Effect id (\"fx7\"), kind name, or chain index"],
                 "params": ["type": "object", "description": "Params to change", "additionalProperties": true], "enabled": B("false = bypass")], ["target", "effect"])) { a in
             let target = try self.effectTarget(a["target"])
@@ -564,7 +812,8 @@ public final class MCPTools {
         }
 
         tool("transform_notes", """
-            Edit notes in a clip in bulk. Operations apply in this order: transpose/octave, scale snap, stretch, shift, quantize, legato, reverse, velocity, humanize. \
+            Edit notes in a clip in bulk. Operations apply in this order: transpose/octave, invert, scale snap, stretch, shift, quantize, legato, reverse, \
+            duration_scale, velocity, dynamics ramp, humanize. \
             Limit to a subset with pitch_min/pitch_max/from/to.
             """,
              O(["clip": S("Clip id"), "transpose": I("Semitones"), "octave": I("Octaves"), "scale": S("Snap pitches to a scale, e.g. \"C minor\", \"F# dorian\", \"A minor_pentatonic\""),
@@ -573,8 +822,61 @@ public final class MCPTools {
                 "legato": B("Extend each note to the next note start"), "reverse": B("Reverse note order in time"),
                 "velocity_scale": N("Multiply velocities"), "velocity_add": N("Add to velocities"), "velocity_set": N("Set all velocities"),
                 "humanize": N("0..1 random timing (±20 ms-ish at 1) and velocity variation"),
+                "invert": pitchRef, "duration_scale": N("Multiply durations (0.5 shortens to staccato, keeps starts)"),
+                "dynamics": ["type": "array", "items": ["type": "number"], "description": "[from, to] velocities ramped across the selection in time: a crescendo or diminuendo"],
                 "pitch_min": pitchRef, "pitch_max": pitchRef, "from": N("Window start beat"), "to": N("Window end beat")], ["clip"])) { a in
             try self.transform(a)
+        }
+
+        tool("develop_motif", """
+            Develop a motif through a chain of variations and write them one after another into a clip, the way a score keeps \
+            reshaping one idea. The motif comes from notes (starts relative to the motif) or from source_clip (optionally from/to). \
+            Each variation is a string of operations joined by "+", applied in order: \(Motif.Op.help). \
+            With scale set, transpose/sequence steps and inversion are diatonic. A variation may be an object {ops, velocity_scale, gap, at}: \
+            at places it at a clip beat (for overlapping or canonic entries); gap adds rest after it.
+            """,
+             O(["clip": S("Clip id to write into"), "motif": A(noteSchema, "Motif notes (start in beats from the motif's start)"),
+                "source_clip": S("Take the motif from this clip instead"), "from": N("source_clip window start beat"), "to": N("source_clip window end beat"),
+                "variations": ["type": "array", "description": "e.g. [\"original\", \"transpose:2\", \"invert\", \"augment+octave:-1\", \"fragment:2+sequence:3:-1\"]",
+                               "items": ["type": ["string", "object"]]],
+                "scale": S("Scale for diatonic steps, e.g. \"C minor\""), "start": N("Clip beat of the first variation (default 0)"),
+                "gap": N("Beats of rest between variations (default 0)"), "replace": B("Clear the clip first (default false)")],
+              ["clip", "variations"])) { a in
+            try self.developMotif(a)
+        }
+
+        tool("add_pulse", """
+            Write a metronomic pulse or ostinato: a figure of pitches or chords repeated at a steady rate, with accents, articulation, \
+            a dynamic ramp and an optional minimalist process. figure is an array whose items are a pitch ("C3", 48) or a chord (an array of pitches, \
+            or a chord symbol like "Cm7" voiced at octave). accents cycle per pulse: X accent, x normal, o ghost, . rest, or groups like "3+3+2". \
+            rate_end changes the pulse rate gradually (e.g. 1 → 0.25 tightens the pulse). process: static, additive (1, 1 2, 1 2 3 …) or subtractive.
+            """,
+             O(["clip": S("Clip id"), "figure": ["type": "array", "description": "Pitches or chords, cycled", "items": ["type": ["string", "number", "array"]]],
+                "octave": I("Octave for chord symbols (default 3)"), "start": N("Clip beat to start (default 0)"),
+                "length": N("Beats to fill (default: to the clip end)"), "rate": N("Beats per pulse (default 0.5 = 8ths)"),
+                "rate_end": N("Pulse rate at the end, for gradual acceleration or broadening"),
+                "accents": S("Accent pattern or groups (default \"x\")"), "articulation": N("Fraction of each pulse the note lasts: 0.3 staccato, 0.5 detached (default), 0.95 sustained"),
+                "velocity": N("Velocity 0..1 (default 0.7)"), "velocity_end": N("Velocity at the end: crescendo or diminuendo"),
+                "process": E(Pulse.Process.allCases.map(\.rawValue), "Minimalist process (default static)"),
+                "repeats": I("Times each process stage repeats (default 2)"), "replace": B("Clear the clip first (default false)")],
+              ["clip", "figure"])) { a in
+            try self.addPulse(a)
+        }
+
+        tool("add_ensemble", """
+            Add a ready-made instrumental ensemble: one track per part with a suitable preset, orchestral seating (pan), balanced levels and hall reverb. \
+            Ensembles: \(Ensembles.all.map { "\($0.id) (\($0.summary))" }.joined(separator: "; ")). Returns each part's track id, role and written range.
+            """,
+             O(["ensemble": E(Ensembles.all.map(\.id), "Which ensemble")], ["ensemble"])) { a in
+            let ids = try s.addEnsemble(a.str("ensemble") ?? "")
+            let e = Ensembles.named(a.str("ensemble") ?? "")!
+            return ["ensemble": e.name, "tracks": zip(ids, e.parts).map { id, part -> JSONDict in
+                var d: JSONDict = ["track_id": id, "name": part.name, "preset": part.preset, "role": part.role]
+                if let r = Presets.named(part.preset)?.range {
+                    d["range"] = "\(MusicTheory.noteName(r.lowerBound))–\(MusicTheory.noteName(r.upperBound))"
+                }
+                return d
+            }] as JSONDict
         }
 
         tool("play_notes", "Audition notes on a track immediately (works while stopped). Times are in beats from now at the current tempo. Useful to let the user hear a sound or idea without writing it to a clip.",
@@ -587,18 +889,171 @@ public final class MCPTools {
             return ["playing": notes.count, "seconds": r4(end)] as JSONDict
         }
 
+        tool("analyze_harmony", """
+            Read the song's actual harmony from the notes on every pitched track, so harmony decisions rest on what is written, not guesses. \
+            Returns the song's key, each pitched track's written and detected key, range and most-used notes, then the song step by step \
+            (default one bar): the chord all tracks sound together, its numeral in the song key, and the notes each track plays there. \
+            Pass track to also get the chord under that part (the other tracks only), which is what a part should fit. \
+            Consecutive steps with the same harmony are merged. Use before writing a part or a fretboard chart; get_clip has exact notes.
+            """,
+             O(["from": N("First song beat (default 0)"), "to": N("Last song beat (default: end of the last clip)"),
+                "step": N("Beats per step (default one bar)"), "track": S("Track id or name: also report the harmony under this part")]), readOnly: true) { a in
+            try self.analyzeHarmony(a)
+        }
+
+        tool("get_fretboard", "What the Harmony tab's fretboard shows now: the track, instrument and tuning, the chord, the scale and where it came from, chord tones, scale tones and avoid notes, labels, whether it follows playback, and the track's harmony chart.",
+             O([:]), readOnly: true) { _ in
+            guard let control = s.fretboard else { throw StudioError("The fretboard needs the Phase window open.") }
+            return try control(nil)
+        }
+
+        tool("set_fretboard", """
+            Set what the Harmony tab's fretboard shows the user, and bring it to the front. Typically, after writing a part: analyze_harmony, then \
+            write the part's chart (the chords it plays over, at song beats, each with the scale to play) so the fretboard follows the song as it plays. \
+            Or show one chord and scale now. The fretboard shows the selected track's instrument; pass track to select one.
+            """,
+             O(["track": trackRef,
+                "chart": A(O(["beat": N("Song beat where this chord starts"), "chord": S("Chord symbol, e.g. \"Am7\""),
+                              "scale": S("Scale to play over it, e.g. \"A dorian\" (optional)")], ["beat", "chord"]),
+                           "The part's harmony over time, saved on the track (undoable). The fretboard follows it at the playhead. [] clears."),
+                "chart_loop": N("Repeat the chart every this many beats from its first mark (e.g. a looped 16-beat clip); 0 = no repeat"),
+                "chord": S("Show this chord now (turns Follow off unless follow is true)"),
+                "scale": S("Scale lens, e.g. \"E phrygian\"; \"\" goes back to the chart, track key or song"),
+                "beat": N("Show the harmony at this song beat (when chord is omitted)"),
+                "instrument": E(Tuning.all.map(\.name), "Instrument and tuning; loose names like \"guitar\", \"bass\", \"drop d\" also work"),
+                "labels": E(["intervals", "notes"], "Label frets with intervals over the chord or note names"),
+                "scale_tones": B("Show the scale around the chord (false: chord tones only)"),
+                "follow": B("Follow the song (and chart) as it plays"),
+                "show": B("Switch the editor to the fretboard (default true)")])) { a in
+            guard let control = s.fretboard else { throw StudioError("The fretboard needs the Phase window open.") }
+            if a["track"] != nil { s.selectedTrackID = s.project.tracks[try s.trackIndex(a["track"])].id }
+            if a["chart"] != nil || a["chart_loop"] != nil {
+                guard let id = s.selectedTrackID, let i = s.project.trackIndex(id: id) else { throw StudioError("Pass track to write a chart.") }
+                var chart = s.project.tracks[i].chart ?? HarmonyChart(marks: [])
+                if let raw = a["chart"] {
+                    guard let items = raw as? [Any] else { throw StudioError("chart must be an array of {beat, chord, scale}.") }
+                    chart.marks = try items.map { item in
+                        guard let d = item as? JSONDict, let beat = d.num("beat"), let sym = d.str("chord") else {
+                            throw StudioError("Each chart mark needs beat and chord.")
+                        }
+                        guard let chord = HarmonicSpace.chord(sym) else { throw StudioError("Cannot parse chord '\(sym)'.") }
+                        var scale: String?
+                        if let name = d.str("scale"), !name.isEmpty {
+                            guard let sc = HarmonicSpace.scale(name) else { throw StudioError("Unknown scale '\(name)'.") }
+                            scale = sc.name
+                        }
+                        return HarmonyChart.Mark(beat: max(0, beat), chord: chord.symbol, scale: scale)
+                    }.sorted { $0.beat < $1.beat }
+                }
+                if let loop = a.num("chart_loop") { chart.loop = loop > 0 ? loop : nil }
+                s.updateTrack(i) { $0.chart = chart.marks.isEmpty ? nil : chart }
+            }
+            var r = FretboardRequest()
+            if let v = a.str("chord") {
+                guard HarmonicSpace.chord(v) != nil else { throw StudioError("Cannot parse chord '\(v)'.") }
+                r.chord = v
+            }
+            if let v = a.str("scale") {
+                guard v.isEmpty || HarmonicSpace.scale(v) != nil else {
+                    throw StudioError("Unknown scale '\(v)'. Known types: \(HarmonicSpace.scaleTypes.map(\.name).joined(separator: ", ")).")
+                }
+                r.scale = v
+            }
+            if let v = a.str("instrument") {
+                guard Tuning.named(v) != nil else { throw StudioError("Unknown instrument '\(v)'. Options: \(Tuning.all.map(\.name).joined(separator: ", ")).") }
+                r.tuning = v
+            }
+            r.labels = a.str("labels")
+            r.scaleTones = a.bool("scale_tones")
+            r.follow = a.bool("follow")
+            r.beat = a.num("beat")
+            r.show = a.bool("show") ?? true
+            return try control(r)
+        }
+
+        tool("explore_harmony", """
+            Map the harmonic neighborhood of a chord: every chord within `reach` semitones of total voice movement, nearest first, with the voices that move, \
+            named relations (neo-Riemannian P/L/R, fifths, secondary dominants, tritone subs, chromatic mediants), and the scales that contain the chord. \
+            Give a chord symbol, or omit it to read the harmony sounding at `beat` (default: the playhead). Use it to find progressions that move smoothly.
+            """,
+             O(["chord": S("Chord symbol, e.g. \"Am7\""), "beat": N("Song beat to read the harmony from when chord is omitted"),
+                "reach": I("Maximum total voice movement in semitones (default 2, max 6)"),
+                "qualities": E(["triads", "sevenths", "all"], "Chord types to include (default sevenths)"),
+                "scale": S("Only include chords inside this scale, e.g. \"C major\", \"D dorian\", \"A harmonic minor\"")]), readOnly: true) { a in
+            let center: HarmonicSpace.Chord
+            if let sym = a.str("chord") {
+                guard let c = HarmonicSpace.chord(sym) else { throw StudioError("Cannot parse chord '\(sym)'.") }
+                center = c
+            } else {
+                let beat = a.num("beat") ?? s.live.beat
+                guard let c = HarmonicSpace.identify(HarmonicSpace.pitches(in: s.project, at: beat)) else {
+                    throw StudioError("No harmony sounding at beat \(r4(beat)). Pass a chord symbol instead.")
+                }
+                center = c
+            }
+            var lens: HarmonicSpace.Scale?
+            if let name = a.str("scale") {
+                guard let sc = HarmonicSpace.scale(name) else {
+                    throw StudioError("Unknown scale '\(name)'. Known types: \(HarmonicSpace.scaleTypes.map(\.name).joined(separator: ", ")).")
+                }
+                lens = sc
+            }
+            let tier = HarmonicSpace.Tier(rawValue: a.str("qualities") ?? "sevenths") ?? .sevenths
+            let reach = min(max(a.int("reach") ?? 2, 1), 6)
+            let names = HarmonicSpace.rootNames
+            let neighbors = HarmonicSpace.neighbors(of: center, reach: reach, tier: tier, in: lens).map { n -> JSONDict in
+                ["chord": n.chord.symbol, "distance": n.distance, "common_tones": n.commonTones, "relations": n.relations,
+                 "motion": n.motions.map { "\(names[$0.from])→\(names[HarmonicSpace.pc($0.to)]) \($0.delta > 0 ? "+" : "")\($0.delta)" }]
+            }
+            return ["chord": center.symbol, "notes": center.pitchClasses.map { names[$0] }, "neighbors": neighbors,
+                    "scales": HarmonicSpace.scales(containing: center).map(\.name)] as JSONDict
+        }
+
         // ---- Rendering
-        tool("analyze_mix", "Render the song offline and measure it, since you cannot hear: master peak/RMS, clipping before the limiter, limiter gain reduction, low/mid/high band energy, and per-track peak/RMS. Use it to balance levels.",
+        tool("analyze_mix", "Render the song offline and measure it, since you cannot hear: integrated loudness (LUFS) and true peak, master peak/RMS, clipping before the limiter, limiter gain reduction, low/mid/high band energy, and per-track peak/RMS. Use it to balance levels.",
              O(["start_beat": N("Default 0"), "end_beat": N("Default: song end or loop end")]), readOnly: true) { a in
             let r = try await s.analyze(startBeat: a.num("start_beat") ?? 0, endBeat: a.num("end_beat"))
             return self.analysisJSON(r)
         }
 
-        tool("export_audio", "Render the song to a 24-bit 48 kHz stereo WAV file. Defaults to ~/Music/Phase/<project name>.wav, from beat 0 to the song end.",
+        tool("master", """
+            Master the song. add_chain puts a mastering chain on the master bus (parametric EQ with a sub cut, glue compressor, gentle \
+            multiband, stereo width with mono bass, limiter last; kinds already there are kept). match_loudness renders the song, measures its integrated loudness and sets the \
+            master limiter gain (or lowers master volume) to hit target_lufs: -14 Spotify/YouTube, -16 Apple Music, -10 loud pop/EDM, -8 club, \
+            -23 broadcast. Tune the chain afterwards with update_effect on target "master". meters returns live loudness while playing.
+            """,
+             O(["action": E(["add_chain", "match_loudness", "meters"], "What to do"), "target_lufs": N("match_loudness target (default -14)")], ["action"])) { a in
+            switch a.str("action") {
+            case "add_chain":
+                s.addMasteringChain()
+                return ["master_effects": s.project.masterEffects.map(self.effectJSON)] as JSONDict
+            case "match_loudness":
+                let target = a.num("target_lufs") ?? -14
+                guard (-40 ... -4).contains(target) else { throw StudioError("target_lufs must be between -40 and -4.") }
+                let r = try await s.matchLoudness(target)
+                var d = self.analysisJSON(r.after)
+                d["before_lufs"] = r1(r.before.integratedLufs)
+                d["target_lufs"] = target
+                d["limiter_gain_db"] = r1(r.gainDb)
+                d["master_volume_db"] = r1(s.project.masterVolumeDb)
+                return d
+            default:
+                let l = s.live.loudness
+                return ["playing": s.live.isPlaying, "momentary_lufs": r1(l.momentary), "short_term_lufs": r1(l.shortTerm),
+                        "integrated_lufs": r1(l.integrated), "true_peak_dbtp": r1(l.truePeakDb), "limiter_reduction_db": r1(l.limiterDb)] as JSONDict
+            }
+        }
+
+        tool("export_audio", "Render the song to a stereo WAV file: 24-bit 48 kHz by default, or 16-bit with noise-shaped dither (and 44.1 kHz for CD). Defaults to ~/Music/Phase/<project name>.wav, from beat 0 to the song end.",
              O(["path": S("Output .wav path (~ allowed)"), "start_beat": N("Default 0"), "end_beat": N("Default: song end or loop end"),
-                "tail_seconds": N("Extra seconds for reverb/delay tails (default 3)")])) { a in
+                "tail_seconds": N("Extra seconds for reverb/delay tails (default 3)"),
+                "bit_depth": N("24 (default) or 16 (dithered)"), "sample_rate": N("48000 (default) or 44100")])) { a in
             let url = try self.resolvePath(a.str("path"), fallback: nil, ext: "wav")
-            let r = try await s.export(to: url, startBeat: a.num("start_beat") ?? 0, endBeat: a.num("end_beat"), tail: a.num("tail_seconds") ?? 3)
+            let bits = Int(a.num("bit_depth") ?? 24), rate = a.num("sample_rate") ?? 48000
+            guard bits == 16 || bits == 24 else { throw StudioError("bit_depth must be 16 or 24.") }
+            guard rate == 44100 || rate == 48000 else { throw StudioError("sample_rate must be 44100 or 48000.") }
+            let r = try await s.export(to: url, startBeat: a.num("start_beat") ?? 0, endBeat: a.num("end_beat"), tail: a.num("tail_seconds") ?? 3,
+                                       sampleRate: rate, bitDepth: bits)
             var d = self.analysisJSON(r)
             d["file"] = url.path
             return d
@@ -637,7 +1092,9 @@ public final class MCPTools {
         if r.highRmsDb > r.midRmsDb { notes.append("High band is louder than mids; mix may sound harsh.") }
         let silent = r.tracks.filter { $0.rmsDb < -90 }.map { names[$0.id] ?? $0.id }
         if !silent.isEmpty { notes.append("Silent tracks in this range: \(silent.joined(separator: ", ")).") }
+        if r.truePeakDb > -1 { notes.append("True peak is \(r1(r.truePeakDb)) dBTP; keep it under -1 (limiter ceiling -1) so lossy encoding doesn't clip.") }
         return [
+            "integrated_lufs": r1(r.integratedLufs), "max_short_term_lufs": r1(r.maxShortTermLufs), "true_peak_dbtp": r1(r.truePeakDb),
             "seconds": r4(r.seconds), "peak_dbfs": r1(r.peakDb), "rms_dbfs": r1(r.rmsDb),
             "clipped_samples_before_limiter": r.clippedSamples, "limiter_max_reduction_db": r1(r.maxLimiterReductionDb),
             "bands_rms_db": ["low_below_250Hz": r1(r.lowRmsDb), "mid_250Hz_4kHz": r1(r.midRmsDb), "high_above_4kHz": r1(r.highRmsDb)],
@@ -686,6 +1143,86 @@ public final class MCPTools {
 
     private func fmt(_ x: Double) -> String {
         x == x.rounded() && abs(x) < 1e6 ? String(Int(x)) : String(format: "%g", x)
+    }
+
+    func analyzeHarmony(_ a: JSONDict) throws -> JSONDict {
+        typealias HS = HarmonicSpace
+        let p = studio.project
+        let bar = Double(p.beatsPerBar)
+        let pitched = p.tracks.filter { $0.patch.engine != .drums && !$0.isAudio }
+        let end = pitched.flatMap(\.clips).map(\.end).max() ?? 0
+        guard end > 0 else { throw StudioError("No pitched notes in the song yet.") }
+        let from = max(0, a.num("from") ?? 0)
+        let to = min(a.num("to") ?? end, end)
+        let step = max(0.25, a.num("step") ?? bar)
+        guard to > from else { throw StudioError("Nothing between beats \(r4(from)) and \(r4(to)).") }
+        let focus = try a["track"].map { p.tracks[try studio.trackIndex($0)] }
+        let names = HS.rootNames
+        func noteName(_ n: Int) -> String { names[HS.pc(n)] + String(n / 12 - 1) }
+        func pcNames(_ ps: [Int]) -> [String] { Array(Set(ps.map(HS.pc))).sorted().map { names[$0] } }
+
+        // Song key: every audible pitched track together.
+        var all = Track(id: "song", name: "song", colorIndex: 0)
+        all.clips = pitched.filter { !$0.mute }.flatMap(\.clips)
+        let songKey = HS.keys(of: all, limit: 1).first?.scale
+
+        let tracks: [JSONDict] = pitched.map { t in
+            let ps = t.clips.flatMap { $0.notes.map(\.pitch) }
+            let w = HS.pitchWeights(of: t)
+            let total = max(w.reduce(0, +), 1e-9)
+            let top = (0..<12).filter { w[$0] > 0 }.sorted { w[$0] > w[$1] }.prefix(7)
+            var d: JSONDict = ["id": t.id, "name": t.name, "mute": t.mute, "note_count": ps.count,
+                               "key": t.key ?? NSNull(), "chart": t.chart.map(chartJSON) ?? NSNull(),
+                               "detected_keys": HS.keys(of: t).map { "\($0.scale.name) (\(Int(($0.fit * 100).rounded()))%)" },
+                               "most_used": top.map { "\(names[$0]) \(Int((w[$0] / total * 100).rounded()))%" }]
+            if let lo = ps.min(), let hi = ps.max() { d["range"] = "\(noteName(lo))–\(noteName(hi))" }
+            return d
+        }
+
+        // Step through the song; merge steps that sound the same.
+        func sounding(_ t: Track, _ a: Double, _ b: Double) -> [Int] {
+            t.clips.filter { $0.start < b && $0.end > a }.flatMap { c in
+                c.notes.filter { c.start + $0.start < b && min(c.start + $0.start + $0.duration, c.end) > a }.map(\.pitch)
+            }
+        }
+        var steps: [JSONDict] = []
+        var lastKey = ""
+        var beat = from
+        while beat < to - 1e-6, steps.count < 400 {
+            let b = min(beat + step, to)
+            var parts: JSONDict = [:]
+            var everything: [Int] = [], others: [Int] = []
+            for t in pitched where !t.mute {
+                let ps = sounding(t, beat, b)
+                guard !ps.isEmpty else { continue }
+                parts[t.name] = pcNames(ps)
+                everything += ps
+                if t.id != focus?.id { others += ps }
+            }
+            let chord = HS.identify(everything)
+            let under = focus.flatMap { _ in HS.identify(others) }
+            let key = "\(chord?.symbol ?? "-")|\(under?.symbol ?? "-")|\(parts.keys.sorted().map { "\($0):\(parts[$0]!)" }.joined())"
+            if key == lastKey, var last = steps.popLast() {
+                last["to_beat"] = r4(b)
+                last["bars"] = "\(Int(((last["from_beat"] as! Double) / bar).rounded(.down)) + 1)–\(Int(((b - 1e-6) / bar).rounded(.down)) + 1)"
+                steps.append(last)
+            } else {
+                var d: JSONDict = ["from_beat": r4(beat), "to_beat": r4(b), "bars": "\(Int((beat / bar).rounded(.down)) + 1)",
+                                   "notes": pcNames(everything), "parts": parts]
+                if let chord {
+                    d["chord"] = chord.symbol
+                    if let songKey { d["numeral"] = HS.numeral(of: chord, in: songKey) }
+                } else { d["chord"] = everything.isEmpty ? "rest" : NSNull() }
+                if focus != nil { d["under_track"] = under?.symbol ?? NSNull() }
+                steps.append(d)
+            }
+            lastKey = key
+            beat = b
+        }
+        var out: JSONDict = ["tempo": p.tempo, "time_signature": "\(p.beatsPerBar)/\(p.beatUnit)", "song_end_beat": r4(end),
+                             "song_key": songKey?.name ?? NSNull(), "tracks": tracks, "steps": steps]
+        if let focus { out["track"] = focus.name }
+        return out
     }
 
     func addChords(_ a: JSONDict) throws -> JSONDict {
@@ -836,12 +1373,77 @@ public final class MCPTools {
         return result
     }
 
+    func developMotif(_ a: JSONDict) throws -> JSONDict {
+        guard let clipID = a.str("clip"), studio.clip(clipID) != nil else { throw StudioError("No clip '\(a.str("clip") ?? "")'.") }
+        var motif: [Note]
+        if let src = a.str("source_clip") {
+            guard let c = studio.clip(src) else { throw StudioError("No clip '\(src)'.") }
+            let from = a.num("from") ?? 0, to = a.num("to") ?? .infinity
+            motif = c.notes.filter { $0.start >= from && $0.start < to }
+        } else {
+            motif = try parseNotes(a["motif"])
+        }
+        guard !motif.isEmpty else { throw StudioError("The motif has no notes: pass motif or source_clip.") }
+        guard let vars = a["variations"] as? [Any], !vars.isEmpty else { throw StudioError("variations must be a non-empty array.") }
+        let space = Motif.Space(scale: try a.str("scale").map(MusicTheory.parseScale))
+        var t = a.num("start") ?? 0
+        let gap = a.num("gap") ?? 0
+        var out: [Note] = [], placed: [JSONDict] = []
+        for v in vars {
+            let obj = v as? JSONDict
+            let text = obj?.str("ops") ?? (v as? String) ?? "original"
+            let notes = Motif.develop(motif, try Motif.Op.parse(text), space: space)
+            let at = obj?.num("at") ?? t
+            let vs = obj?.num("velocity_scale") ?? 1
+            out += notes.map { var n = $0; n.start += at; n.velocity = clampD(n.velocity * vs, 0.01, 1); return n }
+            let len = Motif.span(notes)
+            placed.append(["variation": text, "start": r4(at), "end": r4(at + len),
+                           "pitches": notes.map { MusicTheory.noteName($0.pitch) }.joined(separator: " ")])
+            if obj?.num("at") == nil { t = at + len + (obj?.num("gap") ?? gap) }
+        }
+        var d = try insert(out, into: clipID, replace: a.bool("replace") ?? false)
+        d["variations"] = placed
+        return d
+    }
+
+    func addPulse(_ a: JSONDict) throws -> JSONDict {
+        guard let clipID = a.str("clip"), let clip = studio.clip(clipID) else { throw StudioError("No clip '\(a.str("clip") ?? "")'.") }
+        guard let raw = a["figure"] as? [Any], !raw.isEmpty else { throw StudioError("figure must be a non-empty array of pitches or chords.") }
+        let octave = a.int("octave") ?? 3
+        let figure: [[Int]] = try raw.map { item in
+            if let arr = item as? [Any] { return try arr.map(MusicTheory.parsePitch) }
+            if let str = item as? String, (try? MusicTheory.parsePitch(str)) == nil {
+                return try MusicTheory.chordPitches(str, octave: octave)
+            }
+            return [try MusicTheory.parsePitch(item)]
+        }
+        var spec = Pulse.Spec(figure: figure)
+        spec.start = a.num("start") ?? 0
+        spec.length = a.num("length") ?? max(clip.length - spec.start, 1)
+        spec.rate = max(0.03125, a.num("rate") ?? 0.5)
+        spec.rateEnd = a.num("rate_end")
+        spec.accents = a.str("accents") ?? "x"
+        spec.articulation = clampD(a.num("articulation") ?? 0.5, 0.05, 1)
+        let v0 = clampD(a.num("velocity") ?? 0.7, 0.01, 1)
+        spec.velocity = (v0, clampD(a.num("velocity_end") ?? v0, 0.01, 1))
+        if let p = a.str("process") {
+            guard let proc = Pulse.Process(rawValue: p.lowercased()) else { throw StudioError("process must be static, additive or subtractive.") }
+            spec.process = proc
+        }
+        spec.repeats = max(1, a.int("repeats") ?? 2)
+        let notes = Pulse.generate(spec)
+        var d = try insert(notes, into: clipID, replace: a.bool("replace") ?? false)
+        d["pulses_written"] = Set(notes.map(\.start)).count
+        return d
+    }
+
     func transform(_ a: JSONDict) throws -> JSONDict {
         guard let clipID = a.str("clip"), studio.clip(clipID) != nil else { throw StudioError("No clip '\(a.str("clip") ?? "")'.") }
         let lo = try a["pitch_min"].map(MusicTheory.parsePitch) ?? 0
         let hi = try a["pitch_max"].map(MusicTheory.parsePitch) ?? 127
         let from = a.num("from") ?? -.infinity, to = a.num("to") ?? .infinity
         let scale = try a.str("scale").map(MusicTheory.parseScale)
+        let invertAxis = try a["invert"].map(MusicTheory.parsePitch)
         var rng = Rand(seed: freshSeed())
         var changed = 0
         try studio.editNotes(clip: clipID) { list, length in
@@ -852,6 +1454,7 @@ public final class MCPTools {
             for i in sel {
                 var n = list[i]
                 n.pitch = max(0, min(127, n.pitch + semis))
+                if let axis = invertAxis { n.pitch = max(0, min(127, 2 * axis - n.pitch)) }
                 if let (root, iv) = scale { n.pitch = max(0, min(127, MusicTheory.snap(n.pitch, root: root, intervals: iv))) }
                 if let st = a.num("stretch"), st > 0 { n.start *= st; n.duration *= st }
                 if let sh = a.num("shift") { n.start = max(0, n.start + sh) }
@@ -875,11 +1478,15 @@ public final class MCPTools {
                 for i in sel { list[i].start = first + (last - (list[i].start + list[i].duration)) }
             }
             let tempo = studio.project.tempo
+            let ramp = (a["dynamics"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue }
+            let t0 = sel.map { list[$0].start }.min() ?? 0, t1 = sel.map { list[$0].start }.max() ?? 0
             for i in sel {
                 var n = list[i]
+                if let ds = a.num("duration_scale"), ds > 0 { n.duration *= ds }
                 if let vs = a.num("velocity_scale") { n.velocity *= vs }
                 if let va = a.num("velocity_add") { n.velocity += va }
                 if let v = a.num("velocity_set") { n.velocity = v }
+                if let r = ramp, r.count == 2 { n.velocity = r[0] + (r[1] - r[0]) * (t1 > t0 ? (n.start - t0) / (t1 - t0) : 0) }
                 if let h = a.num("humanize"), h > 0 {
                     let jitterBeats = 0.02 * tempo / 60 * h
                     n.start = max(0, n.start + rng.next() * jitterBeats)

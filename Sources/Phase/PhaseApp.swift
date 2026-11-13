@@ -29,6 +29,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let titled = ProcessInfo.processInfo.environment["PHASE_SNAPSHOT_WINDOW"].flatMap { t in windows.first { $0.title == t } }
                 guard let view = (titled ?? windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }))?.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                // PHASE_SNAPSHOT_SCROLL=<points> scrolls vertical scroll views down first.
+                if let dy = ProcessInfo.processInfo.environment["PHASE_SNAPSHOT_SCROLL"].flatMap(Double.init) {
+                    func scrollAll(_ v: NSView) {
+                        if let sv = v as? NSScrollView, let doc = sv.documentView,
+                           doc.frame.height > sv.contentView.bounds.height + 1 {
+                            let maxY = doc.frame.height - sv.contentView.bounds.height
+                            sv.contentView.setBoundsOrigin(NSPoint(x: sv.contentView.bounds.origin.x, y: min(dy, maxY)))
+                            sv.reflectScrolledClipView(sv.contentView)
+                        }
+                        v.subviews.forEach(scrollAll)
+                    }
+                    scrollAll(view)
+                    view.layoutSubtreeIfNeeded()
+                }
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
             }
@@ -39,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum EditorTab: String, CaseIterable {
-    case notes = "Notes", synth = "Synth", effects = "Effects", agent = "Agent"
+    case notes = "Notes", about = "About", harmony = "Harmony", record = "Record", synth = "Synth", effects = "Effects", agent = "Agent"
 }
 
 @MainActor
@@ -51,6 +65,9 @@ final class AppModel: ObservableObject {
     @Published var editorTab: EditorTab = .notes
     @Published var exportMessage: String?
     let typing = MusicalTyping()
+    let harmony = HarmonyModel()
+    /// The Claude window on macOS 12–14 (newer systems use a SwiftUI Window scene).
+    var legacyClaudeWindow: NSWindow?
     let claude: ClaudeSession
 
     init() {
@@ -61,10 +78,12 @@ final class AppModel: ObservableObject {
         server.onState = { [weak self] s in self?.serverState = s }
         server.start()
         installKeyMonitor()
+        studio.fretboard = { [weak self] request in try self?.fretboard(request) ?? [:] }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.claude.stop() }
         }
         if let t = ProcessInfo.processInfo.environment["PHASE_TAB"], let tab = EditorTab(rawValue: t) { editorTab = tab }
+        if let m = ProcessInfo.processInfo.environment["PHASE_HARMONY"], let mode = HarmonyModel.Mode(rawValue: m) { harmony.setMode(mode, studio: studio) }
     }
 
     /// Space / Return / Delete act on the transport and clips, and letter keys play the selected
@@ -72,7 +91,19 @@ final class AppModel: ObservableObject {
     private func installKeyMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self else { return event }
-            if NSApp.keyWindow?.firstResponder is NSText { return event }
+            if let w = NSApp.keyWindow, w.firstResponder is NSText {
+                // Esc ends typing in a field so Space and the other keys reach the studio again.
+                if event.type == .keyDown, event.keyCode == 53, w !== claude.window {
+                    w.makeFirstResponder(nil)
+                    return nil
+                }
+                return event
+            }
+            // Save/open panels and alerts (whose text fields live out of process) get every key.
+            if NSApp.modalWindow != nil || NSApp.keyWindow is NSPanel {
+                typing.releaseAll(studio: studio)
+                return event
+            }
             if let w = claude.window, NSApp.keyWindow === w { return event }
             if event.type == .keyUp {
                 return typing.keyUp(event.keyCode, studio: studio) ? nil : event
@@ -87,6 +118,20 @@ final class AppModel: ObservableObject {
                 return event
             default: return event
             }
+        }
+        // A click outside a text field ends typing in it, so the field doesn't keep eating Space.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let window = event.window, window !== self?.claude.window, !(window is NSPanel),
+                  let editor = window.firstResponder as? NSText,
+                  let hit = window.contentView?.hitTest(event.locationInWindow) else { return event }
+            if hit.isDescendant(of: editor.enclosingScrollView ?? editor) { return event }
+            var v: NSView? = hit
+            while let view = v {
+                if view is NSText || view is NSTextField { return event }
+                v = view.superview
+            }
+            window.makeFirstResponder(nil)
+            return event
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -128,18 +173,29 @@ final class AppModel: ObservableObject {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.wav]
         panel.nameFieldStringValue = "\(studio.project.name).wav"
+        let formats: [(name: String, rate: Double, bits: Int)] = [
+            ("24-bit, 48 kHz (master)", 48000, 24), ("16-bit, 44.1 kHz dithered (CD, distribution)", 44100, 16),
+            ("16-bit, 48 kHz dithered", 48000, 16), ("24-bit, 44.1 kHz", 44100, 24),
+        ]
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.addItems(withTitles: formats.map(\.name))
+        let label = NSTextField(labelWithString: "Format:")
+        let row = NSStackView(views: [label, popup])
+        row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        panel.accessoryView = row
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let format = formats[max(popup.indexOfSelectedItem, 0)]
         exportMessage = "Rendering…"
         Task {
             do {
-                let r = try await studio.export(to: url)
+                let r = try await studio.export(to: url, sampleRate: format.rate, bitDepth: format.bits)
                 exportMessage = String(format: "Exported %.1fs, peak %.1f dBFS", r.seconds, r.peakDb)
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch {
                 exportMessage = nil
                 alert("Couldn't export audio", error)
             }
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             exportMessage = nil
         }
     }
@@ -153,81 +209,60 @@ final class AppModel: ObservableObject {
 }
 
 @main
+enum PhaseMain {
+    static func main() {
+        if #available(macOS 15, *) { PhaseApp.main() } else { LegacyPhaseApp.main() }
+    }
+}
+
+/// Appearance chosen in View ▸ Appearance ("system", "light" or "dark").
+private func scheme(for appearance: String) -> ColorScheme? {
+    switch appearance {
+    case "light": return .light
+    case "dark": return .dark
+    default: return nil
+    }
+}
+
+private let defaultAppearance = ProcessInfo.processInfo.environment["PHASE_APPEARANCE"] ?? "system"
+
+/// The studio window's content with its environment.
+private struct StudioRoot: View {
+    let model: AppModel
+    let appearance: String
+
+    var body: some View {
+        ContentView()
+            .environmentObject(model)
+            .environmentObject(model.studio)
+            .environmentObject(model.studio.live)
+            .environmentObject(model.typing)
+            .environmentObject(model.harmony)
+            .environmentObject(model.studio.recorder)
+            .environmentObject(model.studio.plugins)
+            .frame(minWidth: 860, minHeight: 600)
+            .preferredColorScheme(scheme(for: appearance))
+            .modifier(ReopenClaude())
+    }
+}
+
+@available(macOS 15, *)
 struct PhaseApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = AppModel()
-    @AppStorage("appearance") private var appearance = ProcessInfo.processInfo.environment["PHASE_APPEARANCE"] ?? "system"
-
-    private var scheme: ColorScheme? {
-        switch appearance {
-        case "light": return .light
-        case "dark": return .dark
-        default: return nil
-        }
-    }
+    @AppStorage("appearance") private var appearance = defaultAppearance
 
     var body: some Scene {
         WindowGroup("Phase") {
-            ContentView()
-                .environmentObject(model)
-                .environmentObject(model.studio)
-                .environmentObject(model.studio.live)
-                .environmentObject(model.typing)
-                .frame(minWidth: 860, minHeight: 600)
-                .preferredColorScheme(scheme)
-                .modifier(ReopenClaude())
+            StudioRoot(model: model, appearance: appearance)
+                .modifier(ClaudeWindowOpener())
         }
         .windowStyle(.hiddenTitleBar)
         // Single-window app: always present the studio at launch rather than restoring a
         // previous session that may have ended with the window closed.
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.presented)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("New Project") { model.studio.newProject() }.keyboardShortcut("n")
-                Button("Open…") { model.openProject() }.keyboardShortcut("o")
-            }
-            CommandGroup(replacing: .saveItem) {
-                Button("Save") { model.saveProject() }.keyboardShortcut("s")
-                Button("Save As…") { model.saveProject(as: true) }.keyboardShortcut("s", modifiers: [.command, .shift])
-                Divider()
-                Button("Export Audio…") { model.exportAudio() }.keyboardShortcut("e")
-            }
-            CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.studio.undo() }.keyboardShortcut("z")
-                Button("Redo") { model.studio.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
-            }
-            CommandGroup(after: .toolbar) {
-                Picker("Appearance", selection: $appearance) {
-                    Text("System").tag("system")
-                    Text("Light").tag("light")
-                    Text("Dark").tag("dark")
-                }
-            }
-            CommandMenu("Transport") {
-                Button("Play / Stop  (Space)") { model.studio.togglePlay() }
-                Button("Return to Start  (Return)") { model.studio.returnToStart() }
-                Button("Toggle Loop") { model.studio.setLoop(enabled: !model.studio.project.loopEnabled) }.keyboardShortcut("l")
-                Divider()
-                Button("All Notes Off") { model.studio.panic() }.keyboardShortcut(".", modifiers: [.command])
-            }
-            CommandGroup(before: .windowList) {
-                OpenClaudeButton()
-                Button("Arrange Studio and Claude") { model.claude.arrange() }.keyboardShortcut("k", modifiers: [.command, .option])
-                Divider()
-            }
-            CommandMenu("Track") {
-                Button("Add Track") { _ = try? model.studio.addTrack(preset: "Init Saw") }.keyboardShortcut("t", modifiers: [.command, .shift])
-                Button("Unmute All") { model.studio.unmuteAll() }.keyboardShortcut("u", modifiers: [.command, .option])
-                Divider()
-                Button("Delete Selected Clip  (Delete)") {
-                    if let id = model.studio.selectedClipID { try? model.studio.removeClip(id) }
-                }
-                Button("Duplicate Selected Clip") {
-                    if let id = model.studio.selectedClipID { _ = try? model.studio.duplicateClip(id) }
-                }.keyboardShortcut("d")
-            }
-        }
+        .commands { PhaseCommands(model: model, appearance: $appearance, legacy: false) }
 
         Window("Claude", id: ClaudeSession.windowID) {
             ClaudeWindow()
@@ -244,6 +279,91 @@ struct PhaseApp: App {
     }
 }
 
+/// The app on macOS 12–14: the same studio, with the Claude window hosted in AppKit.
+struct LegacyPhaseApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var model = AppModel()
+    @AppStorage("appearance") private var appearance = defaultAppearance
+
+    var body: some Scene {
+        WindowGroup("Phase") {
+            StudioRoot(model: model, appearance: appearance)
+                .environment(\.openClaude, OpenClaudeAction { [model] in model.showClaudeWindow() })
+        }
+        .windowStyle(.hiddenTitleBar)
+        .commands { PhaseCommands(model: model, appearance: $appearance, legacy: true) }
+    }
+}
+
+struct PhaseCommands: Commands {
+    let model: AppModel
+    @Binding var appearance: String
+    let legacy: Bool
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Project") { model.studio.newProject() }.keyboardShortcut("n")
+            Button("Open…") { model.openProject() }.keyboardShortcut("o")
+        }
+        CommandGroup(replacing: .saveItem) {
+            Button("Save") { model.saveProject() }.keyboardShortcut("s")
+            Button("Save As…") { model.saveProject(as: true) }.keyboardShortcut("s", modifiers: [.command, .shift])
+            Divider()
+            Button("Export Audio…") { model.exportAudio() }.keyboardShortcut("e")
+        }
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") { model.studio.undo() }.keyboardShortcut("z")
+            Button("Redo") { model.studio.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+        CommandGroup(after: .toolbar) {
+            Button("Zoom In") { NotificationCenter.default.post(name: .arrangeZoom, object: "in") }.keyboardShortcut("=")
+            Button("Zoom Out") { NotificationCenter.default.post(name: .arrangeZoom, object: "out") }.keyboardShortcut("-")
+            Button("Zoom to Fit Song") { NotificationCenter.default.post(name: .arrangeZoom, object: "fit") }.keyboardShortcut("0")
+            FollowPlayheadToggle()
+            Divider()
+            Picker("Appearance", selection: $appearance) {
+                Text("System").tag("system")
+                Text("Light").tag("light")
+                Text("Dark").tag("dark")
+            }
+        }
+        CommandMenu("Transport") {
+            Button("Play / Stop  (Space)") { model.studio.togglePlay() }
+            Button("Return to Start  (Return)") { model.studio.returnToStart() }
+            Button("Toggle Loop") { model.studio.setLoop(enabled: !model.studio.project.loopEnabled) }.keyboardShortcut("l")
+            Button("Loop Whole Song") { model.studio.loopWholeSong() }.keyboardShortcut("l", modifiers: [.command, .shift])
+            Button("Loop Selected Clip") { if let id = model.studio.selectedClipID { model.studio.loopClip(id) } }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+            Button("Set Loop Start at Playhead") { model.studio.setLoopEdgeAtPlayhead(end: false) }.keyboardShortcut("[", modifiers: [.command, .option])
+            Button("Set Loop End at Playhead") { model.studio.setLoopEdgeAtPlayhead(end: true) }.keyboardShortcut("]", modifiers: [.command, .option])
+            Button("Record") { model.studio.recorder.toggleTake() }.keyboardShortcut("r")
+            Divider()
+            Button("All Notes Off") { model.studio.panic() }.keyboardShortcut(".", modifiers: [.command])
+        }
+        CommandGroup(before: .windowList) {
+            if #available(macOS 13, *), !legacy {
+                OpenClaudeButton()
+            } else {
+                Button("Claude") { model.showClaudeWindow() }.keyboardShortcut("k")
+            }
+            Button("Arrange Studio and Claude") { model.claude.arrange() }.keyboardShortcut("k", modifiers: [.command, .option])
+            Divider()
+        }
+        CommandMenu("Track") {
+            Button("Add Track") { _ = try? model.studio.addTrack(preset: "Init Saw") }.keyboardShortcut("t", modifiers: [.command, .shift])
+            Button("Unmute All") { model.studio.unmuteAll() }.keyboardShortcut("u", modifiers: [.command, .option])
+            Divider()
+            Button("Delete Selected Clip  (Delete)") {
+                if let id = model.studio.selectedClipID { try? model.studio.removeClip(id) }
+            }
+            Button("Duplicate Selected Clip") {
+                if let id = model.studio.selectedClipID { _ = try? model.studio.duplicateClip(id) }
+            }.keyboardShortcut("d")
+        }
+    }
+}
+
+@available(macOS 13, *)
 struct OpenClaudeButton: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
@@ -251,12 +371,29 @@ struct OpenClaudeButton: View {
     }
 }
 
-/// Reopens the Claude window at launch if it was open when the app last quit.
-private struct ReopenClaude: ViewModifier {
+/// Makes `openClaude` open the Claude `Window` scene.
+@available(macOS 13, *)
+private struct ClaudeWindowOpener: ViewModifier {
     @Environment(\.openWindow) private var openWindow
     func body(content: Content) -> some View {
+        content.environment(\.openClaude, OpenClaudeAction { openWindow(id: ClaudeSession.windowID) })
+    }
+}
+
+/// Reopens the Claude window at launch if it was open when the app last quit.
+private struct ReopenClaude: ViewModifier {
+    @Environment(\.openClaude) private var openClaude
+    func body(content: Content) -> some View {
         content.onAppear {
-            if UserDefaults.standard.bool(forKey: ClaudeSession.openKey) { openWindow(id: ClaudeSession.windowID) }
+            if UserDefaults.standard.bool(forKey: ClaudeSession.openKey) { openClaude() }
         }
+    }
+}
+
+/// View › Follow Playhead: the timeline turns the page as the song plays.
+struct FollowPlayheadToggle: View {
+    @AppStorage("followPlayhead") private var follow = true
+    var body: some View {
+        Toggle("Follow Playhead", isOn: $follow).keyboardShortcut("f", modifiers: [.command, .shift])
     }
 }

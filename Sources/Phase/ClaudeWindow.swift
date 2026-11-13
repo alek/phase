@@ -31,6 +31,7 @@ struct ClaudeWindow: View {
         .background(WindowReader { session.attach(to: $0) })
         .onAppear {
             session.start()
+            session.shown()
             UserDefaults.standard.set(true, forKey: ClaudeSession.openKey)
         }
         .onDisappear {
@@ -136,8 +137,8 @@ private struct MissingClaude: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Claude Code isn't installed").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
-            Text("Phase runs the claude command-line tool in this window. Install it in Terminal, sign in once by running claude, then try again.")
+            Text("Claude Code wasn't found").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
+            Text("Phase runs the claude command-line tool in this window. Install it in Terminal, sign in once by running claude, then try again. If it is installed, choose the claude program; `command -v claude` in Terminal shows where it is.")
                 .font(Theme.label(12)).foregroundStyle(Theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
@@ -147,10 +148,27 @@ private struct MissingClaude: View {
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
-            Button("Try Again") { session.restart() }.buttonStyle(HeaderButton())
+            HStack(spacing: 8) {
+                Button("Try Again") { session.restart() }.buttonStyle(HeaderButton())
+                Button("Choose claude…") { choose() }.buttonStyle(HeaderButton())
+                    .help("Already installed? Pick the claude program (Terminal: command -v claude)")
+            }
         }
         .frame(maxWidth: 460)
         .padding(24)
+    }
+}
+
+extension MissingClaude {
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose the claude program"
+        panel.canChooseDirectories = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        UserDefaults.standard.set(url.path, forKey: ClaudeSession.chosenPathKey)
+        session.restart()
     }
 }
 

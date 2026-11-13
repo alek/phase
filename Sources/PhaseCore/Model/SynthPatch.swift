@@ -24,7 +24,7 @@ public enum EngineKind: String, Codable, CaseIterable, Sendable {
         case .fm: return "4-operator phase-modulation FM with 8 algorithms, per-operator envelopes and operator-4 feedback."
         case .additive: return "16-partial additive synthesis with drawbar harmonics, brightness tilt, even/odd balance and inharmonic stretch."
         case .pluck: return "Karplus-Strong physical model of a plucked string (brightness, damping, decay, pick position)."
-        case .modal: return "Modal resonator bank for struck objects: bar (marimba), bell, glass, membrane, string, tube."
+        case .modal: return "Modal resonator bank for struck, bowed or scraped objects: bar (marimba), bell, glass, membrane, string, tube, piano, prepared piano, plate (sheet metal), pipe (steel), anvil."
         case .drums: return "Synthesized drum kit mapped to General MIDI notes (36 kick, 38 snare, 39 clap, 42 closed hat, 46 open hat, toms, crash, ride, cowbell)."
         }
     }
@@ -117,14 +117,55 @@ public struct PluckParams: Codable, Equatable, Sendable {
     public init() {}
 }
 
-public enum ModalMaterial: String, Codable, CaseIterable, Sendable { case bar, bell, glass, membrane, string, tube }
+public enum ModalMaterial: String, Codable, CaseIterable, Sendable {
+    case bar, bell, glass, membrane, string, tube
+    /// Struck piano string (two slightly detuned strings per note, stretched partials).
+    case piano
+    /// Piano string with a bolt or screw between the strings: shifted, clangy partials.
+    case prepared
+    /// Sheet metal / thunder sheet: dense inharmonic modes.
+    case plate
+    /// Steel pipe or girder (free-free beam).
+    case pipe
+    /// Anvil or heavy steel block: few, bright, long-ringing modes.
+    case anvil
+}
+
+/// How a modal resonator is set ringing.
+public enum ModalExcitation: String, Codable, CaseIterable, Sendable {
+    /// One mallet or hammer hit.
+    case strike
+    /// Sustained friction for as long as the note is held (bowed metal, bowed strings).
+    case bow
+    /// Gritty, irregular friction (a scraped string or steel), held like bow.
+    case scrape
+}
 
 public struct ModalParams: Codable, Equatable, Sendable {
     public var material: ModalMaterial = .bar
     public var decay: Double = 1.5
     public var damping: Double = 0.5
     public var hardness: Double = 0.5
+    public var excitation: ModalExcitation = .strike
+    /// Stretches partials sharp with height, like a stiff string (0 = the material's own).
+    public var inharmonicity: Double = 0
+    /// Buzz of something loose against the resonator (a bolt on a string, a rattling sheet).
+    public var rattle: Double = 0
     public init() {}
+
+    enum CodingKeys: String, CodingKey { case material, decay, damping, hardness, excitation, inharmonicity, rattle }
+
+    // Older projects don't have the newer fields.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        material = try c.decodeIfPresent(ModalMaterial.self, forKey: .material) ?? .bar
+        decay = try c.decodeIfPresent(Double.self, forKey: .decay) ?? 1.5
+        damping = try c.decodeIfPresent(Double.self, forKey: .damping) ?? 0.5
+        hardness = try c.decodeIfPresent(Double.self, forKey: .hardness) ?? 0.5
+        excitation = try c.decodeIfPresent(ModalExcitation.self, forKey: .excitation) ?? .strike
+        inharmonicity = try c.decodeIfPresent(Double.self, forKey: .inharmonicity) ?? 0
+        rattle = try c.decodeIfPresent(Double.self, forKey: .rattle) ?? 0
+    }
 }
 
 public struct DrumParams: Codable, Equatable, Sendable {

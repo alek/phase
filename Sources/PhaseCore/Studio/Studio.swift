@@ -1,4 +1,5 @@
 import Combine
+import AudioToolbox
 import Foundation
 
 public struct StudioError: LocalizedError {
@@ -17,6 +18,19 @@ public final class LiveState: ObservableObject {
     @Published public internal(set) var scope: [Float] = []
     /// Pitches held by live input (on-screen keys, computer keyboard, MIDI in), per track id.
     @Published public internal(set) var heldPitches: [String: Set<Int>] = [:]
+    /// Master loudness while playing.
+    @Published public internal(set) var loudness = Loudness()
+}
+
+/// Master loudness (LUFS) and peaks, live or from a render.
+public struct Loudness: Equatable, Sendable {
+    public var momentary = -120.0
+    public var shortTerm = -120.0
+    public var integrated = -120.0
+    public var truePeakDb = -120.0
+    /// Gain reduction of the master limiter right now (dB).
+    public var limiterDb = 0.0
+    public init() {}
 }
 
 public struct ActivityEntry: Identifiable, Sendable {
@@ -34,11 +48,16 @@ public final class Studio: ObservableObject {
     @Published public private(set) var project: Project
     @Published public var selectedTrackID: String?
     @Published public var selectedClipID: String?
+    /// The app's fretboard for set_fretboard (a request) and get_fretboard (nil); unset without a window.
+    public var fretboard: (@MainActor (FretboardRequest?) throws -> [String: Any])?
     @Published public private(set) var fileURL: URL?
     @Published public private(set) var activity: [ActivityEntry] = []
     @Published public private(set) var canUndo = false
     @Published public private(set) var canRedo = false
     public let live = LiveState()
+    public let recorder = Recorder()
+    /// Audio Unit effects in the chains.
+    public let plugins = PluginHost()
 
     public let core: EngineCore
     public let host: AudioHost?
@@ -61,11 +80,14 @@ public final class Studio: ObservableObject {
             core = EngineCore(sampleRate: 48000)
         }
         midiHub = nil
+        plugins.sampleRate = core.sampleRate
         self.project = project ?? Studio.demoProject()
         selectedTrackID = self.project.tracks.first?.id
         selectedClipID = self.project.tracks.first?.clips.first?.id
         sync()
         if midi ?? audio { startMIDI() }
+        recorder.attach(self, audio: audio)
+        plugins.onChange = { [weak self] in self?.sync() }
         if audio {
             timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.poll() }
@@ -87,9 +109,8 @@ public final class Studio: ObservableObject {
             self.midiInputs = hub.inputNames()
             self.sync() // re-resolve routes to devices that appeared or vanished
         }
-        hub.onNoteInput = { [weak self] pitch, velocity in
-            guard let self, let id = self.selectedTrackID else { return }
-            if velocity > 0 { self.noteOn(track: id, pitch: pitch, velocity: velocity) } else { self.noteOff(track: id, pitch: pitch) }
+        hub.onNoteInput = { [weak self] pitch, velocity, channel, time in
+            self?.recorder.midiInput(pitch: pitch, velocity: velocity, channel: channel, hostTime: time)
         }
         sync()
     }
@@ -102,6 +123,7 @@ public final class Studio: ObservableObject {
     public func mutate<T>(coalesce key: String? = nil, _ body: (inout Project) throws -> T) rethrows -> T {
         var p = project
         let result = try body(&p)
+        if p.loopFollowsSong == true { p.fitLoopToSong() }
         guard p != project else { return result }
         let now = Date()
         if let key, let last = lastCoalesce, last.key == key, now.timeIntervalSince(last.at) < 1.5 {
@@ -139,7 +161,29 @@ public final class Studio: ObservableObject {
     private func sync() {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
-        core.send(.load(CompiledProject(project, midi: midiHub)))
+        plugins.sync(project)
+        core.send(.load(CompiledProject(project, midi: midiHub, plugins: plugins.renders)))
+    }
+
+    /// The project with each plugin's current settings written into its slot (they change inside
+    /// the plugin, not through the project).
+    public func projectWithPluginStates() -> Project {
+        var p = project
+        let states = plugins.states()
+        guard !states.isEmpty else { return p }
+        func apply(_ fx: inout [EffectSlot]) {
+            for i in fx.indices { if let s = states[fx[i].id] { fx[i].plugin?.state = s } }
+        }
+        for t in p.tracks.indices { apply(&p.tracks[t].effects) }
+        apply(&p.masterEffects)
+        return p
+    }
+
+    /// Stores the plugins' current settings in the project (before saving, or after editing one).
+    public func capturePluginStates() {
+        let p = projectWithPluginStates()
+        guard p != project else { return }
+        project = p // not an undo step: the plugin's own edits aren't undoable here
     }
 
     private func validateSelection() {
@@ -156,6 +200,10 @@ public final class Studio: ObservableObject {
         for (i, id) in s.trackIDs.enumerated() where i < s.trackPeaks.count { levels[id] = s.trackPeaks[i] }
         live.trackLevels = levels
         live.scope = s.scope
+        var l = Loudness()
+        l.momentary = s.lufsMomentary; l.shortTerm = s.lufsShortTerm; l.integrated = s.lufsIntegrated
+        l.truePeakDb = s.truePeakDb; l.limiterDb = s.masterLimiterDb
+        if l != live.loudness { live.loudness = l }
     }
 
     public func log(_ tool: String, _ detail: String, ok: Bool = true) {
@@ -201,6 +249,7 @@ public final class Studio: ObservableObject {
     }
 
     public func save(to url: URL) throws {
+        capturePluginStates()
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(project).write(to: url, options: .atomic)
@@ -230,6 +279,7 @@ public final class Studio: ObservableObject {
     }
 
     public func stop() {
+        if recorder.isRecording { recorder.finishTake() }
         core.send(.stop)
         live.isPlaying = false
     }
@@ -237,12 +287,29 @@ public final class Studio: ObservableObject {
     public func togglePlay() { live.isPlaying ? stop() : play() }
 
     public func seek(_ beat: Double) {
+        // A take can't survive a jump in the timeline: punch out first.
+        if recorder.isRecording { recorder.finishTake() }
         core.send(.seek(max(0, beat)))
         live.beat = max(0, beat)
     }
 
-    public func returnToStart() {
-        seek(project.loopEnabled ? project.loopStart : 0)
+    /// Jumps to the start of the song (beat 0), or with `loop` to the start of the loop.
+    public func returnToStart(loop: Bool = false) {
+        let beat = loop && project.loopEnabled ? project.loopStart : 0
+        seek(beat)
+        revealBeat(beat)
+    }
+
+    /// A request for the arrangement to scroll a beat into view; `serial` makes repeats count.
+    public struct Reveal: Equatable, Sendable {
+        public let beat: Double
+        public let serial: Int
+    }
+    @Published public private(set) var reveal = Reveal(beat: 0, serial: 0)
+
+    /// Scrolls the timeline so `beat` is at its left edge (bar 1 all the way left).
+    public func revealBeat(_ beat: Double) {
+        reveal = Reveal(beat: beat, serial: reveal.serial + 1)
     }
 
     public func noteOn(track: String, pitch: Int, velocity: Double = 0.8) {
@@ -291,6 +358,47 @@ public final class Studio: ObservableObject {
             let id = p.makeId("t")
             var t = Track(id: id, name: label ?? (engine?.label ?? "Track \(p.tracks.count + 1)"), colorIndex: p.tracks.count % 8, patch: patch)
             if patch.engine == .drums { t.volumeDb = -4 }
+            p.tracks.append(t)
+            return id
+        }
+        selectedTrackID = id
+        return id
+    }
+
+    /// Adds every part of an ensemble as a track: its preset, seat (pan), level and hall reverb.
+    /// Returns the new track ids in order.
+    @discardableResult
+    public func addEnsemble(_ id: String) throws -> [String] {
+        guard let e = Ensembles.named(id) else {
+            throw StudioError("Unknown ensemble '\(id)'. Ensembles: \(Ensembles.all.map(\.id).joined(separator: ", ")).")
+        }
+        var ids: [String] = []
+        for part in e.parts {
+            let tid = try addTrack(name: part.name, preset: part.preset)
+            let i = try trackIndex(tid)
+            updateTrack(i) { t in
+                t.volumeDb = part.volumeDb; t.pan = part.pan
+                if t.about == nil { t.about = part.role }
+            }
+            if part.reverb > 0 {
+                _ = try addEffect(track: i, kind: .reverb, params: ["size": 0.82, "damping": 0.45, "width": 1, "mix": part.reverb])
+            }
+            ids.append(tid)
+        }
+        return ids
+    }
+
+    /// Adds an audio track that records from input `channel` (0-based) of `device` (default: the
+    /// Record tab's device). With no channel the track has no input until one is picked.
+    @discardableResult
+    public func addAudioTrack(channel: Int?, name: String? = nil, device: AudioInputDevice? = nil) -> String {
+        let dev = device ?? recorder.device
+        let id = mutate { p -> String in
+            let id = p.makeId("t")
+            let audioCount = p.tracks.filter(\.isAudio).count
+            var t = Track(id: id, name: name ?? channel.map { dev?.label($0) ?? "In \($0 + 1)" } ?? "Audio \(audioCount + 1)", colorIndex: p.tracks.count % 8)
+            t.audioInput = channel.map { AudioInput(channel: $0, device: dev?.uid, deviceName: dev?.name) } ?? AudioInput.noInput
+            t.volumeDb = 0
             p.tracks.append(t)
             return id
         }
@@ -383,19 +491,68 @@ public final class Studio: ObservableObject {
         }
     }
 
+    /// Inserts an Audio Unit effect on a track (or the master bus, `track` nil).
+    @discardableResult
+    public func addPlugin(track: Int?, _ info: PluginInfo, position: Int? = nil) -> String {
+        withEffects(track) { fx, p in
+            let slot = EffectSlot(id: p.makeId("fx"), kind: .plugin, params: [:], plugin: info.ref)
+            fx.insert(slot, at: min(max(position ?? fx.count, 0), fx.count))
+            return slot.id
+        }
+    }
+
+    /// Finds an installed plugin by name ("Valhalla", "AUDelay", "FabFilter Pro-Q 3"…).
+    public func findPlugin(_ query: String) throws -> PluginInfo {
+        let all = PluginHost.available()
+        let q = query.lowercased()
+        if let p = all.first(where: { $0.name.lowercased() == q || "\($0.manufacturer) \($0.name)".lowercased() == q })
+            ?? all.first(where: { "\($0.manufacturer) \($0.name)".lowercased().contains(q) }) {
+            return p
+        }
+        throw StudioError("No Audio Unit effect matching '\(query)'. Use list_plugins to see what's installed.")
+    }
+
+    /// Parameters of a loaded plugin: identifier, name, value, range and unit.
+    public func pluginParameters(slot: String) throws -> [AUParameter] {
+        guard let unit = plugins.unit(slot) else {
+            throw StudioError(plugins.failures[slot] ?? (plugins.isLoading(slot) ? "The plugin is still loading." : "That effect isn't a loaded plugin."))
+        }
+        return unit.parameterTree?.allParameters ?? []
+    }
+
+    /// Sets plugin parameters by identifier or name (case-insensitive).
+    public func setPluginParameters(slot: String, _ values: [String: Any]) throws {
+        let params = try pluginParameters(slot: slot)
+        // Letters and digits only, so "dry wet mix" finds "Dry/Wet Mix".
+        func norm(_ s: String) -> String { String(s.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains)) }
+        for (k, v) in values {
+            let key = norm(k)
+            let exact = params.first { (p: AUParameter) in norm(p.identifier) == key || norm(p.displayName) == key }
+            guard let p = exact ?? params.first(where: { (p: AUParameter) in norm(p.displayName).contains(key) }) else {
+                let names = params.prefix(40).map { (p: AUParameter) in p.displayName }
+                throw StudioError("No parameter '\(k)'. Parameters: \(names.joined(separator: ", ")).")
+            }
+            guard let n = (v as? NSNumber)?.floatValue ?? (v as? String).flatMap(Float.init) else { throw StudioError("'\(k)' expects a number.") }
+            p.value = min(max(n, p.minValue), p.maxValue)
+        }
+        capturePluginStates()
+    }
+
     public func effectIndex(track: Int?, ref: Any?) throws -> Int {
         let fx = track.map { project.tracks[$0].effects } ?? project.masterEffects
         if let n = ref as? NSNumber, !(ref is Bool), fx.indices.contains(n.intValue) { return n.intValue }
         if let s = ref as? String {
             if let i = fx.firstIndex(where: { $0.id == s }) { return i }
             if let i = fx.firstIndex(where: { $0.kind.rawValue == s.lowercased() }) { return i }
+            if let i = fx.firstIndex(where: { $0.plugin?.name.lowercased() == s.lowercased() }) { return i }
         }
         throw StudioError("No effect '\(ref ?? "nil")' on \(track.map { project.tracks[$0].name } ?? "master"). Effects: \(fx.enumerated().map { "\($0.offset): \($0.element.id) \($0.element.kind.rawValue)" }.joined(separator: ", ")).")
     }
 
     public func updateEffect(track: Int?, index: Int, params: [String: Any] = [:], enabled: Bool? = nil, coalesce: String? = nil) throws {
         let current = track.map { project.tracks[$0].effects[index] } ?? project.masterEffects[index]
-        let merged = try EffectCatalog.merge(current.kind, base: current.params, changes: params)
+        if current.kind == .plugin, !params.isEmpty { try setPluginParameters(slot: current.id, params) }
+        let merged = current.kind == .plugin ? current.params : try EffectCatalog.merge(current.kind, base: current.params, changes: params)
         withEffects(track, coalesce: coalesce) { fx, _ in
             fx[index].params = merged
             if let enabled { fx[index].enabled = enabled }
@@ -404,6 +561,68 @@ public final class Studio: ObservableObject {
 
     public func removeEffect(track: Int?, index: Int) {
         withEffects(track) { fx, _ in _ = fx.remove(at: index) }
+    }
+
+    // MARK: Mastering
+
+    /// Loudness targets: what streaming services normalize to, and louder masters.
+    public static let loudnessTargets: [(name: String, lufs: Double)] = [
+        ("Spotify, YouTube, Tidal", -14), ("Apple Music", -16), ("Loud (pop, EDM)", -10), ("Club", -8), ("Broadcast (EBU R128)", -23),
+    ]
+
+    /// Adds a mastering chain to the master bus: corrective EQ with a sub cut, glue compressor,
+    /// gentle multiband, width with mono bass, and a limiter last. Kinds already on the bus are kept, not doubled.
+    public func addMasteringChain() {
+        var have = Set(project.masterEffects.map(\.kind))
+        // An older chain's EQ and compressor count as these.
+        if have.contains(.eq) { have.insert(.parametric) }
+        if have.contains(.compressor) { have.insert(.glue) }
+        let chain: [(EffectKind, [String: Double])] = [
+            (.parametric, ["lowCut": 25, "lowFreq": 90, "lowGain": 0.5, "bell1Freq": 300, "bell1Gain": -0.5, "bell1Q": 0.8,
+                           "highFreq": 10000, "highGain": 1]),
+            (.glue, ["threshold": -16, "ratio": 2, "attack": 30, "release": 200, "knee": 6, "sidechainHP": 80, "makeup": 1]),
+            (.multiband, ["lowThresh": -14, "midThresh": -16, "highThresh": -18, "ratio": 2]),
+            (.width, ["width": 1.1, "monoBass": 120]),
+            (.limiter, ["gain": 3, "ceiling": -1, "release": 120]),
+        ]
+        withEffects(nil) { fx, p in
+            for (kind, params) in chain where !have.contains(kind) {
+                var merged = EffectCatalog.defaults(kind)
+                for (k, v) in params { merged[k] = v }
+                let slot = EffectSlot(id: p.makeId("fx"), kind: kind, params: merged)
+                // Everything goes before an existing limiter, which stays last.
+                let at = fx.firstIndex { $0.kind == .limiter } ?? fx.count
+                fx.insert(slot, at: kind == .limiter ? fx.count : at)
+            }
+        }
+    }
+
+    /// Sets the master limiter's gain so the song's integrated loudness lands on `target` LUFS,
+    /// rendering and measuring it (again, since the limiter isn't linear). Quieter than the mix
+    /// already is comes off the master volume. Adds a limiter if there's none.
+    public func matchLoudness(_ target: Double) async throws -> (before: MixAnalysis, after: MixAnalysis, gainDb: Double) {
+        if !project.masterEffects.contains(where: { $0.kind == .limiter && $0.enabled }) {
+            _ = try addEffect(track: nil, kind: .limiter, params: ["gain": 0, "ceiling": -1])
+        }
+        guard let li = project.masterEffects.lastIndex(where: { $0.kind == .limiter && $0.enabled }) else { throw StudioError("No master limiter.") }
+        let before = try await analyze()
+        guard before.integratedLufs > -70 else { throw StudioError("The song is silent; nothing to master.") }
+        var gain = project.masterEffects[li].value("gain")
+        var after = before
+        for _ in 0..<4 {
+            let miss = target - after.integratedLufs
+            if abs(miss) < 0.2 { break }
+            // The limiter only adds gain; below 0 dB of it the master volume comes down instead.
+            var want = gain + miss, volume = project.masterVolumeDb
+            if want < 0 { volume += want; want = 0 } else if volume < 0 { let back = min(-volume, want); volume += back; want -= back }
+            want = min(want, 24)
+            if abs(want - gain) < 0.05 && abs(volume - project.masterVolumeDb) < 0.05 { break } // as far as it goes
+            gain = want
+            try updateEffect(track: nil, index: li, params: ["gain": gain])
+            mutate { $0.masterVolumeDb = clampD(volume, -60, 6) }
+            after = try await analyze()
+        }
+        return (before, after, gain)
     }
 
     public func moveEffect(track: Int?, index: Int, by delta: Int) {
@@ -476,6 +695,53 @@ public final class Studio: ObservableObject {
         mutate { p in _ = p.tracks[loc.track].clips.remove(at: loc.clip) }
     }
 
+    // MARK: Composing in the piano roll
+
+    /// The clip's track key as a scale, when it parses ("A minor"); otherwise chromatic.
+    private func scale(ofClip id: String) -> (Int, [Int])? {
+        guard let loc = project.clipLocation(id: id), let key = project.tracks[loc.track].key else { return nil }
+        let first = key.components(separatedBy: "→").first?.trimmingCharacters(in: .whitespaces) ?? key
+        return try? MusicTheory.parseScale(first)
+    }
+
+    /// Appends a variation of the clip's whole content after its last note (the clip grows).
+    /// Steps are diatonic in the track's key when it has one.
+    public func appendVariation(clip id: String, _ ops: String) throws {
+        guard let c = clip(id), !c.notes.isEmpty else { throw StudioError("Write a motif in the clip first.") }
+        let motif = Motif.normalized(c.notes)
+        let notes = Motif.develop(motif, try Motif.Op.parse(ops), space: Motif.Space(scale: scale(ofClip: id)))
+        let first = c.notes.map(\.start).min() ?? 0
+        let at = first + Motif.span(motif)
+        let end = at + Motif.span(notes)
+        let bar = Double(project.beatsPerBar)
+        if end > c.length { try updateClip(id) { $0.length = ceil(end / bar) * bar } }
+        try editNotes(clip: id) { list, _ in list += notes.map { var n = $0; n.start += at; return n } }
+    }
+
+    /// Rewrites the clip as a steady pulse: its notes, grouped by start into single notes or
+    /// chords, become a figure repeated every `rate` beats to the clip's end.
+    public func pulseClip(_ id: String, rate: Double, accents: String = "Xxxx") throws {
+        guard let c = clip(id), !c.notes.isEmpty else { throw StudioError("Write the figure in the clip first.") }
+        let groups = Dictionary(grouping: c.notes) { ($0.start * 1000).rounded() }.sorted { $0.key < $1.key }
+        var spec = Pulse.Spec(figure: groups.map { $0.value.map(\.pitch).sorted() })
+        spec.length = c.length; spec.rate = rate; spec.accents = accents
+        let v = c.notes.map(\.velocity).reduce(0, +) / Double(c.notes.count)
+        spec.velocity = (v, v)
+        let notes = Pulse.generate(spec)
+        try editNotes(clip: id) { list, _ in list = notes }
+    }
+
+    /// Ramps velocities across the clip in time (crescendo when `to` > `from`).
+    public func rampDynamics(clip id: String, from: Double, to: Double) throws {
+        try editNotes(clip: id) { list, _ in
+            let t0 = list.map(\.start).min() ?? 0, t1 = list.map(\.start).max() ?? 0
+            for i in list.indices {
+                let f = t1 > t0 ? (list[i].start - t0) / (t1 - t0) : 0
+                list[i].velocity = clampD(from + (to - from) * f, 0.01, 1)
+            }
+        }
+    }
+
     public func clip(_ id: String) -> Clip? {
         guard let loc = project.clipLocation(id: id) else { return nil }
         return project.tracks[loc.track].clips[loc.clip]
@@ -492,29 +758,58 @@ public final class Studio: ObservableObject {
 
     // MARK: Song settings
 
-    public func setLoop(enabled: Bool? = nil, start: Double? = nil, end: Double? = nil) {
-        mutate { p in
+    /// Sets the loop. Moving either end stops it following the song.
+    public func setLoop(enabled: Bool? = nil, start: Double? = nil, end: Double? = nil, coalesce: String? = nil) {
+        mutate(coalesce: coalesce) { p in
             if let enabled { p.loopEnabled = enabled }
-            if let start { p.loopStart = max(0, start) }
+            if start != nil || end != nil { p.loopFollowsSong = false }
+            if let start { p.loopStart = max(0, min(start, (end ?? p.loopEnd) - 0.25)) }
             if let end { p.loopEnd = max(p.loopStart + 0.25, end) }
+        }
+    }
+
+    /// Loops every bar of the song, and keeps doing so as the song grows.
+    public func loopWholeSong() {
+        mutate { p in p.loopFollowsSong = true; p.loopEnabled = true; p.fitLoopToSong() }
+    }
+
+    /// Loops exactly the bars of a clip.
+    public func loopClip(_ id: String) {
+        guard let c = clip(id) else { return }
+        setLoop(enabled: true, start: c.start, end: c.end)
+    }
+
+    /// Moves the loop start (or end) to the bar line nearest the playhead.
+    public func setLoopEdgeAtPlayhead(end: Bool) {
+        let bar = Double(project.beatsPerBar)
+        let b = (live.beat / bar).rounded() * bar
+        if end {
+            setLoop(enabled: true, end: max(b, project.loopStart + bar))
+        } else {
+            setLoop(enabled: true, start: min(b, project.loopEnd - bar))
         }
     }
 
     // MARK: Render
 
-    public func export(to url: URL, startBeat: Double = 0, endBeat: Double? = nil, tail: Double = 3) async throws -> MixAnalysis {
-        let p = project
+    /// Renders the song to a WAV: 24-bit, or 16-bit with dither (for CD and most distribution).
+    public func export(to url: URL, startBeat: Double = 0, endBeat: Double? = nil, tail: Double = 3,
+                       sampleRate: Double = 48000, bitDepth: Int = 24) async throws -> MixAnalysis {
+        let p = projectWithPluginStates()
         let end = endBeat ?? max(p.songEnd, p.loopEnabled ? p.loopEnd : 0)
         return try await Task.detached(priority: .userInitiated) {
-            try OfflineRenderer.render(p, startBeat: startBeat, endBeat: end, tail: tail, url: url)
+            let plugins = await PluginHost.offlineRenders(PluginHost.slots(p), sampleRate: sampleRate, tempo: p.tempo)
+            return try OfflineRenderer.render(p, startBeat: startBeat, endBeat: end, tail: tail, sampleRate: sampleRate, url: url,
+                                              bitDepth: bitDepth, plugins: plugins)
         }.value
     }
 
     public func analyze(startBeat: Double = 0, endBeat: Double? = nil) async throws -> MixAnalysis {
-        let p = project
+        let p = projectWithPluginStates()
         let end = endBeat ?? max(p.songEnd, p.loopEnabled ? p.loopEnd : 0)
         return try await Task.detached(priority: .userInitiated) {
-            try OfflineRenderer.render(p, startBeat: startBeat, endBeat: end, tail: 0.5, sampleRate: 44100)
+            let plugins = await PluginHost.offlineRenders(PluginHost.slots(p), sampleRate: 44100, tempo: p.tempo)
+            return try OfflineRenderer.render(p, startBeat: startBeat, endBeat: end, tail: 0.5, sampleRate: 44100, plugins: plugins)
         }.value
     }
 }

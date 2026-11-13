@@ -296,6 +296,8 @@ struct PluckGen {
 // MARK: - Modal resonator bank
 
 struct ModalGen {
+    static let maxModes = 24
+
     static let materials: [ModalMaterial: (ratios: [Double], amps: [Double])] = [
         .bar: ([1, 3.99, 10.65, 19.4], [1, 0.45, 0.18, 0.06]),
         .bell: ([0.5, 1, 1.183, 1.506, 2, 2.514, 2.662, 3.011], [0.6, 1, 0.8, 0.5, 0.6, 0.35, 0.3, 0.25]),
@@ -303,45 +305,97 @@ struct ModalGen {
         .membrane: ([1, 1.59, 2.14, 2.30, 2.65, 2.92, 3.16, 3.50], [1, 0.7, 0.5, 0.45, 0.35, 0.3, 0.25, 0.2]),
         .string: ([1, 2, 3, 4, 5, 6, 7, 8], [1, 0.5, 0.33, 0.25, 0.2, 0.17, 0.14, 0.12]),
         .tube: ([1, 3, 5, 7, 9, 11], [1, 0.33, 0.2, 0.14, 0.11, 0.09]),
+        .piano: piano(),
+        // A bolt adds mass at one point: partials shift unevenly and the string turns clangy.
+        .prepared: ([1, 1.0021, 2.13, 2.137, 2.91, 3.62, 3.627, 4.48, 5.27, 6.35, 6.36, 7.12, 8.41, 9.7, 11.3, 13.2],
+                    [1, 0.9, 0.7, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3, 0.28, 0.25, 0.2, 0.18, 0.14, 0.1]),
+        .plate: plate(),
+        .pipe: ([1, 2.756, 5.404, 8.933, 13.34, 18.64, 1.02, 2.81], [1, 0.8, 0.6, 0.45, 0.3, 0.2, 0.5, 0.35]),
+        .anvil: ([1, 1.47, 2.09, 2.56, 3.37, 4.21, 5.03, 6.11, 7.4, 8.8], [0.6, 1, 0.8, 0.9, 0.6, 0.5, 0.45, 0.35, 0.25, 0.2]),
     ]
 
-    var re = [Double](repeating: 0, count: 8)
-    var im = [Double](repeating: 0, count: 8)
-    var r = [Double](repeating: 0, count: 8)
-    var amp = [Double](repeating: 0, count: 8)
-    var ratios: [Double] = []
+    /// Twelve hammered partials, each on two strings tuned a cent apart (the beating gives the
+    /// piano's two-stage decay); the hammer at 1/8 of the string thins the 8th partial.
+    private static func piano() -> ([Double], [Double]) {
+        var r: [Double] = [], a: [Double] = []
+        for k in 1...12 {
+            let d = Double(k)
+            let amp = pow(d, -0.9) * (0.25 + abs(sin(Double.pi * d / 8)))
+            r += [d * 0.99971, d * 1.00029]; a += [amp * 0.5, amp * 0.5]
+        }
+        return (r, a)
+    }
+
+    /// Rectangular plate modes (m² + 1.6 n²), lowest 24.
+    private static func plate() -> ([Double], [Double]) {
+        var f: [Double] = []
+        for m in 1...7 { for n in 1...7 { f.append(Double(m * m) + 1.6 * Double(n * n)) } }
+        f.sort()
+        let base = f[0]
+        let r = f.prefix(24).map { $0 / base }
+        return (Array(r), r.enumerated().map { i, _ in 0.5 + 0.5 * abs(sin(Double(i) * 2.3)) })
+    }
+
+    /// Materials whose hammer gets brighter with velocity, like a piano's.
+    private static let velocityBright: Set<ModalMaterial> = [.piano, .prepared]
+
+    var re = [Double](repeating: 0, count: maxModes)
+    var im = [Double](repeating: 0, count: maxModes)
+    var r = [Double](repeating: 0, count: maxModes)
+    var amp = [Double](repeating: 0, count: maxModes)
+    var ratios = [Double](repeating: 0, count: maxModes)
+    var count = 0
     var exciteLen = 1
     var exciteIdx = 0
     var excAmp = 1.0
     var hardness = 0.5
-    var cs = [Double](repeating: 0, count: 8)
-    var sn = [Double](repeating: 0, count: 8)
-    var live = [Bool](repeating: false, count: 8)
+    var cs = [Double](repeating: 0, count: maxModes)
+    var sn = [Double](repeating: 0, count: maxModes)
+    var live = [Bool](repeating: false, count: maxModes)
     var rng = Rand(seed: freshSeed())
+    var excitation = ModalExcitation.strike
+    /// Friction level, scaled so a held bow settles around the strike's level.
+    var bowGain = 0.0
+    var bowRamp = 0.0, bowRampStep = 0.0
+    var bowLP = 0.0, bowCoef = 0.5
+    var grain = 0.0
+    var rattle = 0.0
 
     mutating func start(freq: Double, velocity: Double, p: ModalParams, sr: Double) {
         let mat = ModalGen.materials[p.material]!
-        ratios = mat.ratios
+        count = min(mat.ratios.count, ModalGen.maxModes)
         hardness = clampD(p.hardness, 0, 1)
+        if ModalGen.velocityBright.contains(p.material) { hardness *= 0.45 + 0.55 * velocity }
+        // Stiffness: f_k = k·f·sqrt(1 + B·k²), B rising toward the treble like real strings.
+        let B = p.inharmonicity * p.inharmonicity * 0.004 * pow(2, (log2(max(freq, 20) / 261.6)) * 0.5)
         var total = 0.0
-        for k in 0..<8 {
+        for k in 0..<ModalGen.maxModes {
             re[k] = 0; im[k] = 0
-            guard k < ratios.count else { amp[k] = 0; continue }
+            guard k < count else { amp[k] = 0; ratios[k] = 0; continue }
+            let base = mat.ratios[k]
+            ratios[k] = base * sqrt(1 + B * base * base)
             let t60 = max(p.decay, 0.02) / (1 + p.damping * (ratios[k] - 1) * 1.5)
             r[k] = exp(-6.907755 / (t60 * sr))
             amp[k] = mat.amps[k] * pow(ratios[k], -(1 - hardness) * 1.5)
             total += amp[k]
         }
-        for k in 0..<8 { amp[k] /= max(total, 1e-6) / 1.4 }
+        for k in 0..<count { amp[k] /= max(total, 1e-6) / 1.4 }
         // Mallet contact time; kept under ~1/3 period so the strike doesn't cancel the fundamental.
         let contact = (0.0004 + (1 - hardness) * 0.006) * sr
         exciteLen = max(1, Int(min(contact, 0.33 * sr / max(freq, 1))))
         exciteIdx = 0
         excAmp = 0.3 + 0.7 * velocity
+        excitation = p.excitation
+        rattle = p.rattle
+        // A resonator driven by noise grows by 1/sqrt(1 - r²); scale the friction by the
+        // fundamental's to keep long and short decays at a similar level.
+        bowGain = sqrt(max(1 - r[0] * r[0], 1e-9)) * 2.2 * excAmp
+        bowRamp = 0; bowRampStep = 1 / (0.04 * sr)
+        bowCoef = 0.08 + hardness * 0.85
+        if excitation != .strike { exciteIdx = exciteLen } // no hammer
     }
 
-    mutating func render(_ n: Int, freq: Double, sr: Double, _ L: Buf, _ R: Buf) {
-        let count = ratios.count
+    mutating func render(_ n: Int, freq: Double, sr: Double, held: Bool, _ L: Buf, _ R: Buf) {
         for k in 0..<count {
             let w = 2 * Double.pi * freq * ratios[k] / sr
             live[k] = w < Double.pi * 0.9
@@ -355,6 +409,20 @@ struct ModalGen {
                 x = (0.5 - 0.5 * cos(2 * Double.pi * ph)) * norm * excAmp
                 x += rng.next() * hardness * 0.25 * norm * excAmp
                 exciteIdx += 1
+            } else if excitation != .strike {
+                // Friction: low-passed noise (hardness = brighter), faded in, stopping on release.
+                bowRamp = held ? min(1, bowRamp + bowRampStep) : max(0, bowRamp - bowRampStep * 0.5)
+                if bowRamp > 0 {
+                    bowLP += (rng.next() - bowLP) * bowCoef
+                    var f = bowLP
+                    if excitation == .scrape {
+                        // Stick-slip: the contact catches and lets go at random, in uneven bursts.
+                        if rng.unit() < 0.0025 { grain = 0.5 + rng.unit() * 2.5 }
+                        grain *= 0.996
+                        f *= (0.25 + grain) * 0.5
+                    }
+                    x = f * bowGain * bowRamp
+                }
             }
             var y = 0.0
             for k in 0..<count where live[k] {
@@ -363,6 +431,8 @@ struct ModalGen {
                 re[k] = nr; im[k] = ni
                 y += ni * amp[k]
             }
+            // Something loose buzzing against it: noise that follows the vibration.
+            if rattle > 0 { y += rng.next() * abs(y) * rattle * 1.2 }
             let o = Float(y)
             L[s] = o; R[s] = o
         }

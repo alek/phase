@@ -19,8 +19,9 @@ public final class MIDIHub {
     private var inPort = MIDIPortRef()
     private var connected = Set<MIDIEndpointRef>()
     public var onChange: (() -> Void)?
-    /// Note on/off from any connected MIDI source, delivered on main. Velocity 0...1; 0 means note off.
-    public var onNoteInput: ((_ pitch: Int, _ velocity: Double) -> Void)?
+    /// Note on/off from any connected MIDI source, delivered on main. Velocity 0...1 (0 means note
+    /// off), channel 1–16, and the mach host time the note arrived.
+    public var onNoteInput: ((_ pitch: Int, _ velocity: Double, _ channel: Int, _ hostTime: UInt64) -> Void)?
 
     public init?() {
         let status = MIDIClientCreateWithBlock("Phase" as CFString, &client) { [weak self] note in
@@ -58,23 +59,25 @@ public final class MIDIHub {
     }
 
     private func receive(_ list: UnsafePointer<MIDIEventList>) {
-        var events: [(Int, Double)] = []
+        var events: [(Int, Double, Int, UInt64)] = []
         for packet in list.unsafeSequence() {
             let count = Int(packet.pointee.wordCount)
+            let stamp = packet.pointee.timeStamp != 0 ? packet.pointee.timeStamp : mach_absolute_time()
             withUnsafeBytes(of: packet.pointee.words) { raw in
                 let words = raw.bindMemory(to: UInt32.self)
                 for i in 0..<min(count, words.count) {
                     let w = words[i]
                     guard w >> 28 == 0x2 else { continue } // MIDI 1.0 channel voice
                     let status = (w >> 16) & 0xF0, note = Int((w >> 8) & 0x7F), vel = Int(w & 0x7F)
-                    if status == 0x90 { events.append((note, Double(vel) / 127)) }
-                    else if status == 0x80 { events.append((note, 0)) }
+                    let channel = Int((w >> 16) & 0x0F) + 1
+                    if status == 0x90 { events.append((note, Double(vel) / 127, channel, stamp)) }
+                    else if status == 0x80 { events.append((note, 0, channel, stamp)) }
                 }
             }
         }
         guard !events.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
-            for (p, v) in events { self?.onNoteInput?(p, v) }
+            for (p, v, c, t) in events { self?.onNoteInput?(p, v, c, t) }
         }
     }
 

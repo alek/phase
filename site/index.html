@@ -80,7 +80,7 @@ code, pre, .mono { font-family: var(--mono); }
 
 /* hero */
 .hero { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0 20px; padding: clamp(40px, 7vw, 96px) 0 clamp(56px, 8vw, 112px); align-items: end; }
-.hero-text { grid-column: 1 / span 5; }
+.hero-text { grid-column: 1 / span 6; min-width: 0; }
 .hero-device { grid-column: 7 / span 6; }
 .wordmark {
   margin: 0 0 0 -0.04em;
@@ -104,6 +104,7 @@ code, pre, .mono { font-family: var(--mono); }
 @media (prefers-color-scheme: dark) { .btn:hover { background: #fff; } }
 .btn:active { transform: translateY(1px); }
 .cta .lbl { line-height: 1.6; }
+.cta .lbl a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 
 /* device */
 .device {
@@ -230,19 +231,52 @@ figcaption { margin-top: 10px; }
 .tools b { font-weight: 500; font-size: 14px; }
 .tools span { font: 400 11.5px/1.75 var(--mono); color: var(--ink2); }
 
-/* download */
-.dl { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 0 20px; }
-.files { grid-column: span 4; border-top: 1px solid var(--rule-strong); }
-.file { display: grid; grid-template-columns: 52px 1fr auto; align-items: center; gap: 0 12px; padding: 16px 0; border-bottom: 1px solid var(--rule); text-decoration: none; }
-.file .fmt { font: 500 11px/1 var(--mono); color: var(--ink3); }
-.file strong { font-weight: 500; font-size: 16px; display: block; }
-.file span.sub { font-size: 13px; color: var(--ink2); }
-.file .get { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--ink); border-radius: 2px; font-size: 13px; font-weight: 500; }
-.file:hover .get { background: var(--ink); color: var(--body); }
-.file .get small { font: 400 11px/1 var(--mono); color: var(--ink3); }
-.file:hover .get small { color: inherit; opacity: .7; }
-.sums { margin-top: 14px; word-break: break-all; }
-.sums a { color: var(--ink2); }
+/* install command */
+.cmd {
+  display: flex; align-items: center; gap: 12px;
+  height: 52px; padding: 0 8px 0 18px;
+  background: var(--screen); color: #F0EFEA;
+  border-radius: 2px; font: 400 12.5px/1 var(--mono);
+  max-width: 100%; min-width: 0;
+  box-shadow: 0 0 0 1px #2A2A28 inset;
+}
+.cmd .p { color: var(--orange); flex: none; }
+.cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; padding: 4px 0; }
+.cmd code::-webkit-scrollbar { display: none; }
+.cmd code b { font-weight: 400; color: var(--orange); }
+.copy {
+  flex: none; height: 36px; padding: 0 14px; border: 0; border-radius: 2px; cursor: pointer;
+  background: #2A2A28; color: #F0EFEA; font: 500 12px/1 var(--mono);
+}
+.copy:hover { background: var(--orange); color: #fff; }
+.copy.done { background: var(--orange); color: #fff; }
+.cta.install { grid-template-columns: minmax(0, 1fr); gap: 14px; max-width: 600px; }
+.cta.install .lbl a { color: inherit; }
+
+/* install terminal */
+.iterm { background: var(--screen); border-radius: 4px; overflow: hidden; box-shadow: 0 30px 60px -40px rgba(0,0,0,.6); }
+.iterm-top { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border-bottom: 1px solid #2A2A28; }
+.iterm-top i { width: 10px; height: 10px; border-radius: 50%; background: #3A3A37; }
+.iterm-top span { flex: 1; text-align: center; font: 500 11px/1 var(--mono); color: #7C7B76; margin-right: 46px; }
+.iterm-top button { background: none; border: 0; color: #7C7B76; font: 500 11px/1 var(--mono); cursor: pointer; padding: 4px; }
+.iterm-top button:hover { color: var(--orange); }
+.iterm pre {
+  margin: 0; padding: 18px 20px 22px; min-height: 360px;
+  font: 400 12.5px/1.7 var(--mono); color: #E6E5E0; white-space: pre; overflow-x: auto;
+}
+.iterm .o { color: var(--orange); }
+.iterm .d { color: #7C7B76; }
+.iterm .g { color: #78C878; }
+.iterm .w { color: #F0EFEA; font-weight: 500; }
+.iterm .cur { display: inline-block; width: 8px; height: 15px; background: var(--orange); vertical-align: -3px; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.how { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 0 20px; }
+.how .iterm { grid-column: span 5; min-width: 0; }
+.how .steps { grid-column: span 4; min-width: 0; }
+.steps li > span { min-width: 0; }
+.steps .cmd { display: flex; height: 44px; margin-top: 10px; }
+.steps .cmd code { background: none; padding: 4px 0; font-size: 12px; color: inherit; border-radius: 0; word-break: normal; }
+.iterm .banner { display: inline-block; line-height: 1.02; vertical-align: top; margin: 4px 0; }
 .steps { grid-column: span 5; margin: 0; padding: 0; list-style: none; counter-reset: s; border-top: 1px solid var(--rule-strong); }
 .steps li { counter-increment: s; display: grid; grid-template-columns: 40px 1fr; padding: 14px 0; border-bottom: 1px solid var(--rule); font-size: 15px; color: var(--ink2); }
 .steps li::before { content: counter(s); font: 500 11px/1.9 var(--mono); color: var(--ink3); }
@@ -263,7 +297,8 @@ figcaption { margin-top: 10px; }
   .cols, .terms, .tools { grid-template-columns: minmax(0, 1fr); }
   .col + .col { padding-left: 0; border-left: 0; border-top: 1px solid var(--rule); margin-top: 18px; }
   .tools div:nth-child(even) { padding-left: 0; border-left: 0; }
-  .files, .steps { grid-column: 1 / -1; }
+  .steps, .how .iterm, .how .steps { grid-column: 1 / -1; }
+  .how .steps { margin-top: 32px; }
   .steps { margin-top: 32px; }
   .foot .lbl:first-child, .foot .lbl:last-child { grid-column: 1 / -1; }
 }
@@ -276,7 +311,9 @@ figcaption { margin-top: 10px; }
   .key.hi { display: none; }
   .spec td.use { display: none; }
   .spec td.name { width: auto; }
-  .cta { grid-template-columns: 1fr; }
+  .cta, .cta.install { grid-template-columns: minmax(0, 1fr); }
+  .cmd { font-size: 12px; padding-left: 14px; }
+  .iterm pre { font-size: 11px; padding: 14px; min-height: 320px; }
   .tools div { grid-template-columns: 1fr; gap: 2px; }
   .dev-foot .lbl:last-child { display: none; }
 }
@@ -293,7 +330,7 @@ figcaption { margin-top: 10px; }
       <a href="#studio">studio</a>
       <a href="#engines">engines</a>
       <a href="#agent">agent</a>
-      <a class="dl-link" href="#download">download</a>
+      <a class="dl-link" href="#download">install</a>
     </nav>
   </header>
 
@@ -301,9 +338,9 @@ figcaption { margin-top: 10px; }
     <div class="hero-text">
       <h1 class="wordmark">phase</h1>
       <p class="lede">A synth studio for the Mac. <span>Compose by hand, or let an AI agent write, sound-design and mix the track for you.</span></p>
-      <div class="cta">
-        <a class="btn" href="download/Phase-1.0.0.dmg" download>Download for Mac</a>
-        <span class="lbl">v1.0.0 &nbsp;2.5 MB<br>macOS 15+ &nbsp;universal</span>
+      <div class="cta install">
+        <div class="cmd"><span class="p">$</span><code data-cmd>curl -fsSL https://phase.bleep.live/<b>install.sh</b> | sh</code><button class="copy" type="button" data-copy>copy</button></div>
+        <span class="lbl">paste into Terminal · finds the right build for your Mac, verifies it, installs it and opens it · no security prompts<br>v1.0.0 · macOS 12 or later · universal</span>
       </div>
     </div>
 
@@ -447,29 +484,20 @@ figcaption { margin-top: 10px; }
 
 <section id="download">
   <div class="wrap row">
-    <div class="side"><span class="lbl">download</span></div>
+    <div class="side"><span class="lbl">install</span></div>
     <div class="main">
       <h2>Get phase.</h2>
-      <p class="intro">Free. One universal app for Apple silicon and Intel Macs running <strong>macOS 15 or later</strong>. No account, and nothing leaves your Mac: the agent server only listens on your own computer.</p>
-      <div class="dl block">
-        <div class="files">
-          <a class="file" href="download/Phase-1.0.0.dmg" download>
-            <span class="fmt">.dmg</span>
-            <span><strong>Phase 1.0.0</strong><span class="sub">Disk image</span></span>
-            <span class="get">Download <small>2.5 MB</small></span>
-          </a>
-          <a class="file" href="download/Phase-1.0.0.zip" download>
-            <span class="fmt">.zip</span>
-            <span><strong>Phase 1.0.0</strong><span class="sub">Zipped app</span></span>
-            <span class="get">Download <small>2.2 MB</small></span>
-          </a>
-          <p class="sums lbl">sha-256: <a href="download/SHA256SUMS">SHA256SUMS</a></p>
+      <p class="intro">Free. One command installs it: the installer checks your macOS version and chip, fetches the matching universal build (<strong>macOS 15+</strong> or <strong>macOS 12–14</strong>), checks its fingerprint, and opens it. No account, and nothing leaves your Mac: the agent server only listens on your own computer.</p>
+      <div class="how block">
+        <div class="iterm" aria-label="What the installer looks like">
+          <div class="iterm-top"><i></i><i></i><i></i><span>Terminal — zsh</span><button type="button" data-replay>replay</button></div>
+          <pre id="iterm" aria-live="off"></pre>
         </div>
         <ol class="steps">
-          <li><span>Open the disk image and drag <strong>Phase</strong> to Applications.</span></li>
-          <li><span>Phase isn't notarized by Apple yet, so macOS blocks the first launch. Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong>.</span></li>
-          <li><span>Or run once in Terminal: <code>xattr -dr com.apple.quarantine /Applications/Phase.app</code></span></li>
-          <li><span>Phase opens with a demo song. Press <strong>space</strong> to play.</span></li>
+          <li><span>Open <strong>Terminal</strong> (press <strong>⌘ space</strong>, type “terminal”, press return).</span></li>
+          <li><span>Paste and press return:<br><span class="cmd"><span class="p">$</span><code data-cmd>curl -fsSL https://phase.bleep.live/install.sh | sh</code><button class="copy" type="button" data-copy>copy</button></span></span></li>
+          <li><span>It picks the build for your Mac, verifies the <strong>sha-256</strong>, installs to <strong>Applications</strong> and opens phase. Files fetched this way aren't flagged by macOS, so there's no “cannot be checked” prompt.</span></li>
+          <li><span>To update later, run the same command. Read the script first if you like: <a href="install.sh">install.sh</a>.</span></li>
         </ol>
       </div>
     </div>
@@ -713,6 +741,72 @@ figcaption { margin-top: 10px; }
     requestAnimationFrame(frame);
   }
   frame();
+})();
+</script>
+
+<script>
+// Install command: copy buttons, and a replay of the installer in the download section.
+(() => {
+  const CMD = "curl -fsSL https://phase.bleep.live/install.sh | sh";
+  document.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(CMD); } catch {
+      const r = document.createRange(); r.selectNodeContents(b.previousElementSibling);
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); document.execCommand("copy"); sel.removeAllRanges();
+    }
+    b.textContent = "copied"; b.classList.add("done");
+    setTimeout(() => { b.textContent = "copy"; b.classList.remove("done"); }, 1600);
+  }));
+
+  const pre = document.getElementById("iterm");
+  if (!pre) return;
+  const info = { version: "1.0.0", file: "Phase-1.0.0.zip", hash: "3390f30748f05e74", mb: "6.0" };
+  // Real values from the server, so the replay matches what the script will print.
+  fetch("download/SHA256SUMS").then(r => r.ok ? r.text() : "").then(t => {
+    const m = t.match(/^([0-9a-f]{64})\s+(Phase-([0-9.]+[0-9])\.zip)$/m);
+    if (m) Object.assign(info, { hash: m[1].slice(0, 16), file: m[2], version: m[3] });
+    return fetch("download/" + info.file, { method: "HEAD" });
+  }).then(r => { const n = +(r && r.headers.get("content-length")); if (n) info.mb = (n / 1048576).toFixed(1); }).catch(() => {});
+
+  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const sp = (c, s) => `<span class="${c}">${s}</span>`;
+  const row = (mark, cls, label, text) => `  ${sp(cls, mark)} ${label.padEnd(11)} ${text}`;
+  const bar = p => {
+    const w = 28, f = Math.round(p * w);
+    return row("▸", "o", "download", sp("o", "█".repeat(f)) + sp("d", "░".repeat(w - f)) +
+      ` ${String(Math.round(p * 100)).padStart(3)}% ` + sp("d", `${(p * info.mb).toFixed(1)} / ${info.mb} MB`));
+  };
+  let run = 0;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function play(fast) {
+    const id = ++run, wait = ms => fast ? Promise.resolve() : sleep(ms);
+    const lines = [];
+    const draw = (cursor = true) => { if (id === run) pre.innerHTML = lines.join("\n") + (cursor ? ' <span class="cur"></span>' : ""); };
+    const prompt = sp("d", "~") + " " + sp("o", "$") + " ";
+    lines.push(prompt);
+    for (let i = 1; i <= CMD.length; i++) { lines[0] = prompt + sp("w", esc(CMD.slice(0, i))); draw(); await wait(i < 6 ? 70 : 22); if (id !== run) return; }
+    await wait(450);
+    // Block letters need a line height of 1 to join up, as in a real terminal.
+    lines.push("", '<span class="banner">' + "  " + sp("o", "█▀█ █ █ ▄▀█ █▀ █▀▀") + "\n" +
+      "  " + sp("o", "█▀▀ █▀█ █▀█ ▄█ ██▄") + "   " + sp("w", "synth studio for the mac") + "\n" +
+      "  " + sp("d", "▁▂▄▆▇▆▄▂▁▂▄▆▇▆▄▂▁▂") + "   " + sp("d", "installer · phase.bleep.live") + "</span>", "");
+    draw(); await wait(500);
+    lines.push(row("▸", "o", "mac", "macOS 15.4 Sequoia · Apple silicon")); draw(); await wait(380);
+    lines.push(row("▸", "o", "build", `phase ${sp("w", info.version)} for macOS 15+ ${sp("d", "(universal)")}`)); draw(); await wait(380);
+    lines.push(bar(0));
+    for (let p = 0; p <= 1.0001; p += 0.04) { lines[lines.length - 1] = bar(Math.min(p, 1)); draw(); await wait(55 + Math.random() * 50); if (id !== run) return; }
+    lines[lines.length - 1] = row("✓", "g", "download", `${info.file} ${sp("d", info.mb + " MB")}`); draw(); await wait(420);
+    lines.push(row("✓", "g", "verified", `sha-256 ${sp("d", info.hash + "…")}`)); draw(); await wait(420);
+    lines.push(row("✓", "g", "installed", "/Applications/Phase.app")); draw(); await wait(420);
+    lines.push(row("✓", "g", "opened", `press ${sp("w", "space")} to play the demo song`), "",
+      "  " + sp("d", "update any time by running the same command"), "", prompt);
+    draw();
+  }
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let started = false;
+  new IntersectionObserver(es => {
+    if (!started && es.some(e => e.isIntersecting)) { started = true; play(reduce); }
+  }, { threshold: 0.35 }).observe(pre);
+  document.querySelector("[data-replay]").addEventListener("click", () => play(reduce));
 })();
 </script>
 </body>

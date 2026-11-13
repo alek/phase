@@ -118,6 +118,7 @@ struct PianoRoll: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
+            if !drums { developMenu }
             Spacer(minLength: 0)
             // The hint gives way first when the window is narrow.
             Text("Click to add, drag to move or resize, click a note to delete")
@@ -130,6 +131,35 @@ struct PianoRoll: View {
         }
         .padding(.horizontal, 14).frame(height: 40)
         .background(Theme.body)
+    }
+
+    /// Motif development on the whole clip: append a variation, turn it into a pulse, shape dynamics.
+    private var developMenu: some View {
+        Menu {
+            Section("Append a variation of the clip") {
+                ForEach([("Repeat", "original"), ("Up a step", "transpose:1"), ("Down a step", "transpose:-1"),
+                         ("Inversion", "invert"), ("Retrograde", "retrograde"), ("Retrograde inversion", "retrograde_inversion"),
+                         ("Augmentation (twice as slow)", "augment"), ("Diminution (twice as fast)", "diminish"),
+                         ("Octave down", "octave:-1"), ("Sequence of first two notes, falling", "fragment:2+sequence:3:-1")], id: \.1) { label, ops in
+                    Button(label) { try? studio.appendVariation(clip: clip.id, ops) }
+                }
+            }
+            Section("Pulse") {
+                Button("Repeat the figure as 8th-note pulses") { try? studio.pulseClip(clip.id, rate: 0.5) }
+                Button("Repeat the figure as 16th-note pulses") { try? studio.pulseClip(clip.id, rate: 0.25, accents: "Xxxxxxxx") }
+                Button("Repeat the figure as quarter-note pulses") { try? studio.pulseClip(clip.id, rate: 1, accents: "Xxxx") }
+            }
+            Section("Dynamics") {
+                Button("Crescendo across the clip") { try? studio.rampDynamics(clip: clip.id, from: 0.35, to: 1) }
+                Button("Diminuendo across the clip") { try? studio.rampDynamics(clip: clip.id, from: 1, to: 0.35) }
+            }
+        } label: {
+            Text("Develop").font(Theme.label(12)).foregroundStyle(Theme.ink)
+                .padding(.horizontal, 12).frame(height: 24)
+                .background(Capsule().fill(Theme.inset))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Develop the clip as a motif: append variations (diatonic in the track's key), make it a pulse, shape its dynamics")
     }
 
     private func labeled<C: View>(_ label: String, @ViewBuilder _ c: () -> C) -> some View {
@@ -162,8 +192,8 @@ struct PianoRoll: View {
         }
         .frame(width: keyWidth, height: CGFloat(topPitch - bottomPitch + 1) * rowH)
         .overlay(alignment: .trailing) { Hairline(vertical: true) }
-        .gesture(SpatialTapGesture().onEnded { e in
-            let pitch = topPitch - Int(e.location.y / rowH)
+        .onClicks(single: { loc in
+            let pitch = topPitch - Int(loc.y / rowH)
             studio.audition(track: track.id, notes: [(0, pitch, 0.8, 0.4)])
         })
     }

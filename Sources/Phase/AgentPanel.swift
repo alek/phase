@@ -4,7 +4,7 @@ import SwiftUI
 
 struct AgentPanel: View {
     @EnvironmentObject var model: AppModel
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openClaude) private var openClaude
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -19,7 +19,7 @@ struct AgentPanel: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
-                        Button { openWindow(id: ClaudeSession.windowID) } label: {
+                        Button { openClaude() } label: {
                             Text("Open Claude  ⌘K")
                                 .font(Theme.title(12)).foregroundStyle(Theme.onInk)
                                 .padding(.horizontal, 14).frame(height: 30)
@@ -115,7 +115,7 @@ struct CopyButton: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
             copied = true
-            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+            Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copied = false }
         } label: {
             Text(copied ? "Copied" : "Copy")
                 .font(Theme.label(11))
@@ -180,7 +180,7 @@ struct ActivityLog: View {
                             }
                         }
                     }
-                    .onChange(of: studio.activity.count) { _, _ in
+                    .onValueChange(of: studio.activity.count) { _ in
                         if let last = studio.activity.last { withAnimation(.snappy) { proxy.scrollTo(last.id, anchor: .bottom) } }
                     }
                 }

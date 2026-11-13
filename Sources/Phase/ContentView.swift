@@ -37,7 +37,12 @@ struct EditorPane: View {
                     Text(String(format: "%02d", i + 1)).font(Theme.value(12)).foregroundStyle(Theme.ink3)
                     Circle().fill(Theme.track(t.colorIndex)).frame(width: 8, height: 8)
                     Text(t.name).font(Theme.title(13)).foregroundStyle(Theme.ink)
-                    Text(t.patch.engine.rawValue).font(Theme.label(12)).foregroundStyle(Theme.ink2)
+                    Text(t.isAudio ? "audio" : t.patch.engine.rawValue).font(Theme.label(12)).foregroundStyle(Theme.ink2)
+                    if let key = t.key {
+                        Text(key).font(Theme.label(12)).foregroundStyle(Theme.ink2).lineLimit(1)
+                            .padding(.horizontal, 8).frame(height: 20)
+                            .background(Capsule().fill(Theme.inset))
+                    }
                 }
             }
             .padding(.horizontal, 14).frame(height: 44)
@@ -45,13 +50,18 @@ struct EditorPane: View {
             Hairline()
             Group {
                 switch model.editorTab {
+                case .notes where studio.selectedTrack?.isAudio == true, .synth where studio.selectedTrack?.isAudio == true:
+                    AudioTrackNote()
                 case .notes: PianoRollView()
+                case .about: AboutView()
+                case .harmony: HarmonyView()
+                case .record: RecordView()
                 case .synth: SynthEditorView()
                 case .effects: EffectsView()
                 case .agent: AgentPanel()
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .containWidth()
         }
         .background(Theme.body)
     }

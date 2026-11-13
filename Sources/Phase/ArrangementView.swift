@@ -1,27 +1,92 @@
 import PhaseCore
 import SwiftUI
 
-private let rowHeight: CGFloat = 60
+private let defaultRowHeight: CGFloat = 60
+
+private struct RowHeightKey: EnvironmentKey {
+    static let defaultValue = defaultRowHeight
+}
+
+extension EnvironmentValues {
+    /// Track row height in the arrangement (vertical zoom).
+    var arrangeRowHeight: CGFloat {
+        get { self[RowHeightKey.self] }
+        set { self[RowHeightKey.self] = newValue }
+    }
+}
 private let rulerHeight: CGFloat = 28
-private let headerWidth: CGFloat = 280
+private let headerWidth: CGFloat = 310
+/// Horizontal zoom range in points per beat: from a whole long song on screen to single 16ths.
+private let minPPB = 0.5, maxPPB = 80.0
+
+extension Notification.Name {
+    /// Posted by the View menu with object "in", "out" or "fit".
+    static let arrangeZoom = Notification.Name("PhaseArrangeZoom")
+}
+
+/// Bars between labelled ruler ticks / grid lines so they stay at least `minPoints` apart.
+func barStride(ppb: Double, beatsPerBar: Double, minPoints: Double) -> Double {
+    var step = 1.0
+    while step * beatsPerBar * ppb < minPoints && step < 1024 { step *= 2 }
+    return step
+}
 
 struct ArrangementView: View {
     @EnvironmentObject var studio: Studio
     @AppStorage("arrangeZoom") private var ppb: Double = 22
+    @AppStorage("arrangeRowHeight") private var rowHeight: Double = defaultRowHeight
+    @State private var laneWidth: Double = 800
+    @State private var pinchStart: Double?
+    /// How far the track list is scrolled down; the ruler and column header stay pinned by it.
+    @StateObject private var horizontal = HorizontalOffset()
+
+    /// Zoom that shows the whole song (plus a bar of air) in the visible lane width.
+    private var fitPPB: Double {
+        let p = studio.project
+        let end = max(p.songEnd, p.loopEnabled ? p.loopEnd : 0, Double(p.beatsPerBar) * 4) + Double(p.beatsPerBar)
+        return min(maxPPB, max(minPPB, (laneWidth - 16) / end))
+    }
+
+    private func zoom(_ action: String) {
+        switch action {
+        case "in": ppb = min(maxPPB, ppb * 1.5)
+        case "out": ppb = max(minPPB, ppb / 1.5)
+        default: ppb = fitPPB
+        }
+    }
 
     var body: some View {
         let p = studio.project
         let bpb = Double(p.beatsPerBar)
-        let totalBeats = ceil(max(64, p.songEnd + bpb * 4, p.loopEnd + bpb * 2) / bpb) * bpb
+        // Content always reaches at least the right edge of the window, whatever the zoom.
+        let totalBeats = ceil(max(64, p.songEnd + bpb * 4, p.loopEnd + bpb * 2, laneWidth / ppb) / bpb) * bpb
 
         VStack(spacing: 0) {
             if p.tracks.isEmpty {
                 EmptyArrangement()
             } else {
+                // The column header and ruler sit above the vertical scroll view, so they stay put
+                // while the tracks scroll under them; the ruler follows the lanes' horizontal scroll.
+                HStack(spacing: 0) {
+                    ColumnHeader().frame(width: headerWidth).background(Theme.body).zIndex(1)
+                    Hairline(vertical: true).zIndex(1)
+                    // An overlay, so the full-length ruler doesn't widen the layout.
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .overlay(alignment: .topLeading) {
+                            ZStack(alignment: .topLeading) {
+                                Ruler(ppb: ppb, totalBeats: totalBeats)
+                                PlayheadMarker(ppb: ppb)
+                            }
+                            .frame(width: totalBeats * ppb, height: rulerHeight, alignment: .leading)
+                            .offset(x: -horizontal.x)
+                        }
+                        .clipped()
+                }
+                .frame(height: rulerHeight)
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(spacing: 0) {
-                            ColumnHeader()
                             ForEach(Array(p.tracks.enumerated()), id: \.element.id) { i, t in
                                 TrackHeader(track: t, index: i)
                             }
@@ -32,30 +97,59 @@ struct ArrangementView: View {
                         ScrollView(.horizontal) {
                             ZStack(alignment: .topLeading) {
                                 VStack(spacing: 0) {
-                                    Ruler(ppb: ppb, totalBeats: totalBeats)
                                     ForEach(Array(p.tracks.enumerated()), id: \.element.id) { i, t in
                                         TrackLane(track: t, index: i, ppb: ppb, totalBeats: totalBeats)
                                     }
                                 }
-                                Playhead(ppb: ppb, height: rulerHeight + rowHeight * CGFloat(p.tracks.count))
+                                Playhead(ppb: ppb, height: rowHeight * CGFloat(p.tracks.count))
                             }
                             .frame(width: totalBeats * ppb, alignment: .leading)
+                            .background(HorizontalScroller(reveal: studio.reveal, ppb: ppb))
+                            .background(PlayheadFollower(ppb: ppb))
+                            .background(ScrollWatcher(offset: horizontal))
                         }
+                        .simultaneousGesture(
+                            MagnificationGesture()
+                                .onChanged { scale in
+                                    let start = pinchStart ?? ppb
+                                    pinchStart = start
+                                    ppb = min(maxPPB, max(minPPB, start * Double(scale)))
+                                }
+                                .onEnded { _ in pinchStart = nil }
+                        )
                     }
                 }
+                .background(GeometryReader { g in
+                    Color.clear
+                        .onAppear { laneWidth = max(100, g.size.width - headerWidth - 1) }
+                        .onValueChange(of: g.size.width) { w in laneWidth = max(100, w - headerWidth - 1) }
+                })
+                .onReceive(NotificationCenter.default.publisher(for: .arrangeZoom)) { n in
+                    zoom(n.object as? String ?? "fit")
+                }
+                .environment(\.arrangeRowHeight, rowHeight)
                 .background(Theme.body)
                 .overlay(alignment: .bottomTrailing) {
                     HStack(spacing: 6) {
-                        Image(systemName: "minus").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.ink3)
-                        BarFader(value: ppb, mapping: ValueMapping(min: 8, max: 80, log: true), defaultValue: 22, height: 12) { ppb = $0 }
-                            .frame(width: 90)
-                        Image(systemName: "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.ink3)
+                        Button { zoom("fit") } label: {
+                            Text("Fit").font(Theme.label(10)).foregroundStyle(Theme.ink2)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Zoom out to show the whole song (⌘0)")
+                        Image(systemName: "arrow.left.and.right").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.ink3)
+                        BarFader(value: ppb, mapping: ValueMapping(min: minPPB, max: maxPPB, log: true), defaultValue: 22, height: 12) { ppb = $0 }
+                            .frame(width: 100)
+                            .help("Horizontal zoom: ⌘− / ⌘= or pinch (double-click to reset)")
+                        Hairline(vertical: true).frame(height: 12).padding(.horizontal, 4)
+                        Image(systemName: "arrow.up.and.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.ink3)
+                        BarFader(value: rowHeight, mapping: ValueMapping(min: 32, max: 180, log: true), defaultValue: defaultRowHeight, height: 12) { rowHeight = $0 }
+                            .frame(width: 60)
+                            .help("Track height (double-click to reset)")
                     }
                     .padding(.horizontal, 10).frame(height: 26)
                     .background(Capsule().fill(Theme.surface))
                     .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
                     .padding(10)
-                    .help("Zoom")
                 }
             }
         }
@@ -89,6 +183,7 @@ struct ColumnHeader: View {
         .foregroundStyle(Theme.ink3)
         .padding(.horizontal, 14)
         .frame(height: rulerHeight)
+        .background(Theme.body)
         .overlay(alignment: .bottom) { Hairline() }
     }
 }
@@ -120,8 +215,25 @@ struct EmptyArrangement: View {
 
 struct AddTrackRow: View {
     @EnvironmentObject var studio: Studio
+    @EnvironmentObject var recorder: Recorder
     var body: some View {
         Menu {
+            Section("Audio") {
+                Button("Audio track (choose its input later)") { studio.addAudioTrack(channel: nil) }
+                // One submenu per interface, the Record tab's first.
+                ForEach(recorder.devices.sorted { ($0.uid == recorder.device?.uid ? 0 : 1, $0.name) < ($1.uid == recorder.device?.uid ? 0 : 1, $1.name) }) { d in
+                    Menu("Audio track · \(d.name)") {
+                        ForEach(0..<d.channels, id: \.self) { c in
+                            Button("\(String(format: "%02d", c + 1))  \(d.label(c))") { studio.addAudioTrack(channel: c, name: d.label(c), device: d) }
+                        }
+                    }
+                }
+            }
+            Section("Ensemble (adds several tracks)") {
+                ForEach(Ensembles.all, id: \.id) { e in
+                    Button("\(e.name): \(e.summary)") { _ = try? studio.addEnsemble(e.id) }
+                }
+            }
             let groups = Dictionary(grouping: Presets.all, by: \.category).sorted { $0.key < $1.key }
             ForEach(groups, id: \.key) { cat, list in
                 Section(cat) {
@@ -147,6 +259,9 @@ struct AddTrackRow: View {
 
 struct TrackHeader: View {
     @EnvironmentObject var studio: Studio
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var recorder: Recorder
+    @Environment(\.arrangeRowHeight) private var rowHeight
     @EnvironmentObject var live: LiveState
     let track: Track
     let index: Int
@@ -157,12 +272,13 @@ struct TrackHeader: View {
 
     var body: some View {
         let selected = studio.selectedTrackID == track.id
+        let compact = rowHeight < 56
         let color = Theme.track(track.colorIndex)
         HStack(alignment: .top, spacing: 0) {
             Text(String(format: "%02d", index + 1))
                 .font(Theme.value(12))
                 .foregroundStyle(selected ? Theme.ink : Theme.ink3)
-                .frame(width: 34, alignment: .leading)
+                .frame(width: compact ? 26 : 34, alignment: .leading)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 7) {
@@ -174,60 +290,57 @@ struct TrackHeader: View {
                             .foregroundStyle(Theme.ink)
                             .focused($nameFocused)
                             .onSubmit { commitName() }
-                            .onChange(of: nameFocused) { _, f in if !f { commitName() } }
+                            .onValueChange(of: nameFocused) { f in if !f { commitName() } }
                     } else {
                         Text(track.name)
                             .font(Theme.title(13))
                             .foregroundStyle(track.mute ? Theme.ink3 : Theme.ink)
                             .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .onTapGesture(count: 2) { name = track.name; editing = true; nameFocused = true }
-                            .help("Double-click to rename")
+                            .frame(minWidth: compact ? 44 : 0, maxWidth: .infinity, alignment: .leading)
+                            .layoutPriority(1)
+                            .onTapGesture(count: 2) {
+                                if NSEvent.modifierFlags.contains(.option) { startRename() } else {
+                                    studio.selectedTrackID = track.id
+                                    model.editorTab = .effects
+                                }
+                            }
+                            .help("Double-click for the track's effects. Option-double-click (or right-click › Rename) to rename.")
                     }
-                    if let route = track.midiOut {
-                        let connected = studio.midiDestinations.contains { $0.name == route.device }
-                        HStack(spacing: 3) {
-                            Image(systemName: "cable.connector").font(.system(size: 9, weight: .semibold))
-                            Text("ch \(route.channel)")
+                    if let key = track.key, !editing, !compact {
+                        Text(key).font(Theme.label(11)).foregroundStyle(Theme.ink3).lineLimit(1)
+                            .layoutPriority(-1)
+                            .help("Key, from the track's About page")
+                    }
+                    if track.isAudio {
+                        // Short rows put a compact input button among the controls instead.
+                        if !compact {
+                            AudioInputMenu(track: track, index: index)
+                            InputMeter(track: track)
                         }
-                        .font(Theme.label(11))
-                        .foregroundStyle(connected ? Theme.blue : Theme.red)
-                        .help(connected ? "MIDI out: \(route.device), channel \(route.channel)" : "\(route.device) is not connected")
+                    } else if compact {
+                        // The MIDI output button in the controls carries the route.
+                    } else if let route = track.midiOut {
+                        let connected = studio.midiDestinations.contains { $0.name == route.device }
+                        Menu { MIDIChannelMenu(index: index, route: route) } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "cable.connector").font(.system(size: 9, weight: .semibold))
+                                Text("ch \(route.channel)")
+                                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
+                            }
+                            .font(Theme.label(11))
+                            .foregroundStyle(connected ? Theme.blue : Theme.red)
+                        }
+                        .labelMenuStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                        .help(connected ? "MIDI out: \(route.device), channel \(route.channel). Click to change the channel." : "\(route.device) is not connected")
                     } else {
                         Text(track.patch.engine.rawValue).font(Theme.label(11)).foregroundStyle(Theme.ink2)
                     }
+                    if compact { controls(compact: true) }
                 }
-                HStack(spacing: 8) {
-                    RoundToggle(title: "M", on: track.mute) { studio.updateTrack(index) { $0.mute.toggle() } }
-                        .help("Mute")
-                    RoundToggle(title: "S", on: track.solo, onColor: Theme.accent, onText: .white) { studio.updateTrack(index) { $0.solo.toggle() } }
-                        .help("Solo")
-                    VStack(spacing: 3) {
-                        BarFader(value: track.volumeDb, mapping: ValueMapping(min: -48, max: 6, log: false), defaultValue: -6, height: 12) { v in
-                            studio.updateTrack(index, coalesce: "vol-\(track.id)") { $0.volumeDb = v }
-                        }
-                        LevelMeter(level: live.trackLevels[track.id] ?? 0).frame(height: 2)
-                    }
-                    .help(String(format: "Volume %+.1f dB", track.volumeDb))
-                    Text(String(format: "%+.0f", track.volumeDb)).font(Theme.value(10)).foregroundStyle(Theme.ink2).frame(width: 24, alignment: .trailing)
-                    Knob(label: "pan", value: track.pan, mapping: ValueMapping(min: -1, max: 1, log: false), defaultValue: 0,
-                         color: Theme.grey, size: 22, showsLabel: false) { v in
-                        studio.updateTrack(index, coalesce: "pan-\(track.id)") { $0.pan = v }
-                    }
-                    .help(String(format: "Pan %.2f", track.pan))
-                    Menu { MIDIRouteMenu(index: index, track: track) } label: {
-                        Image(systemName: "cable.connector")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(track.midiOut != nil ? Color.white : Theme.ink2)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(track.midiOut != nil ? Theme.blue : Theme.inset))
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .help("MIDI output")
-                }
+                if !compact { controls(compact: false) }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, 14).padding(.vertical, min(10, max(4, (rowHeight - 18) / 2)))
         .frame(height: rowHeight, alignment: .top)
         .background(selected ? Theme.surface : (hovering ? Theme.hover : Color.clear))
         .overlay(alignment: .leading) {
@@ -238,10 +351,19 @@ struct TrackHeader: View {
         .onHover { hovering = $0 }
         .onTapGesture { studio.selectedTrackID = track.id }
         .contextMenu {
+            Button("Effects…") { studio.selectedTrackID = track.id; model.editorTab = .effects }
+            Button("Rename…") { startRename() }
+            Divider()
             Button("Duplicate Track") { _ = studio.duplicateTrack(index) }
             Button("Move Up") { studio.moveTrack(from: index, to: index - 1) }.disabled(index == 0)
             Button("Move Down") { studio.moveTrack(from: index, to: index + 1) }.disabled(index == studio.project.tracks.count - 1)
-            Menu("MIDI Output") { MIDIRouteMenu(index: index, track: track) }
+            if !track.isAudio {
+                Menu("MIDI Output") { MIDIRouteMenu(index: index, track: track) }
+                Menu("MIDI Input Channel") {
+                    Button("Any channel") { studio.updateTrack(index) { $0.midiInChannel = nil } }
+                    ForEach(1...16, id: \.self) { ch in Button("Channel \(ch)") { studio.updateTrack(index) { $0.midiInChannel = ch } } }
+                }
+            }
             Menu("Color") {
                 ForEach(0..<8, id: \.self) { c in Button("Color \(c + 1)") { studio.updateTrack(index) { $0.colorIndex = c } } }
             }
@@ -250,11 +372,116 @@ struct TrackHeader: View {
         }
     }
 
+    /// Arm, mute, solo, fader, pan and MIDI output. Rows too short for two lines (vertical zoom
+    /// out) put them on the name line, slightly smaller, rather than hiding any of them.
+    private func controls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 5 : 8) {
+            ArmButton(on: recorder.isArmed(track.id)) { recorder.toggleArm(track.id) }
+                .help(track.isAudio ? "Arm: record this track's input" : "Arm: play and record MIDI input on this track")
+            RoundToggle(title: "M", on: track.mute) { studio.updateTrack(index) { $0.mute.toggle() } }
+                .help("Mute")
+            RoundToggle(title: "S", on: track.solo, onColor: Theme.accent, onText: .white) { studio.updateTrack(index) { $0.solo.toggle() } }
+                .help("Solo")
+            VStack(spacing: 3) {
+                BarFader(value: track.volumeDb, mapping: ValueMapping(min: -48, max: 6, log: false), defaultValue: -6, height: 12) { v in
+                    studio.updateTrack(index, coalesce: "vol-\(track.id)") { $0.volumeDb = v }
+                }
+                LevelMeter(level: live.trackLevels[track.id] ?? 0).frame(height: 2)
+            }
+            .help(String(format: "Volume %+.1f dB", track.volumeDb))
+            .frame(minWidth: compact ? 36 : 0, maxWidth: compact ? 36 : .infinity)
+            if !compact {
+                Text(String(format: "%+.0f", track.volumeDb)).font(Theme.value(10)).foregroundStyle(Theme.ink2).frame(width: 24, alignment: .trailing)
+            }
+            Knob(label: "pan", value: track.pan, mapping: ValueMapping(min: -1, max: 1, log: false), defaultValue: 0,
+                 color: Theme.grey, size: compact ? 18 : 22, showsLabel: false) { v in
+                studio.updateTrack(index, coalesce: "pan-\(track.id)") { $0.pan = v }
+            }
+            .help(String(format: "Pan %.2f", track.pan))
+            if track.isAudio && compact {
+                AudioInputMenu(track: track, index: index, compact: true)
+                InputMeter(track: track, vertical: true)
+            }
+            if !track.isAudio {
+            Menu { MIDIRouteMenu(index: index, track: track) } label: {
+                Image(systemName: "cable.connector")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(track.midiOut != nil ? Color.white : Theme.ink2)
+                    .frame(width: compact ? 20 : 22, height: compact ? 20 : 22)
+                    .background(Circle().fill(track.midiOut != nil ? Theme.blue : Theme.inset))
+            }
+            .labelMenuStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .help(track.midiOut.map { "MIDI output: \($0.device), channel \($0.channel)" } ?? "MIDI output")
+            }
+            FXButton(track: track, index: index, compact: compact)
+        }
+
+    }
+
+    private func startRename() {
+        name = track.name; editing = true; nameFocused = true
+    }
+
     private func commitName() {
         guard editing else { return }
         editing = false
         let n = name.trimmingCharacters(in: .whitespaces)
         if !n.isEmpty && n != track.name { studio.updateTrack(index) { $0.name = n } }
+    }
+}
+
+/// The track's effects: the chain with bypass toggles, adding an effect, and opening the
+/// Effects tab. Filled when the track has effects.
+struct FXButton: View {
+    @EnvironmentObject var studio: Studio
+    @EnvironmentObject var model: AppModel
+    let track: Track
+    let index: Int
+    let compact: Bool
+
+    var body: some View {
+        let n = track.effects.count
+        let active = track.effects.contains { $0.enabled }
+        Menu {
+            Button("Open Effects…") { studio.selectedTrackID = track.id; model.editorTab = .effects }
+            if n > 0 {
+                Section("Chain") {
+                    ForEach(Array(track.effects.enumerated()), id: \.element.id) { i, slot in
+                        Toggle(slot.title, isOn: Binding(get: { slot.enabled }, set: { on in
+                            try? studio.updateEffect(track: index, index: i, enabled: on)
+                        }))
+                    }
+                }
+            }
+            Menu("Add Effect") { AddEffectMenuItems(target: index) }
+        } label: {
+            Text(n > 0 && !compact ? "fx\(n)" : "fx")
+                .font(.system(size: compact ? 8 : 9, weight: .bold, design: .rounded))
+                .foregroundStyle(n > 0 && active ? Color.white : Theme.ink2)
+                .frame(minWidth: compact ? 20 : 22, minHeight: compact ? 20 : 22)
+                .padding(.horizontal, n > 0 && !compact ? 3 : 0)
+                .background(Capsule().fill(n > 0 && active ? Theme.accent : Theme.inset))
+        }
+        .labelMenuStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .help(n == 0 ? "Effects: add one to this track" : "Effects: " + track.effects.map(\.title).joined(separator: " → "))
+    }
+}
+
+/// Menu items for choosing a track's MIDI channel (1–16).
+struct MIDIChannelMenu: View {
+    @EnvironmentObject var studio: Studio
+    let index: Int
+    let route: MIDIRoute
+
+    var body: some View {
+        ForEach(1...16, id: \.self) { ch in
+            Button {
+                var r = route; r.channel = ch
+                studio.setMIDIOut(index, r)
+            } label: {
+                if ch == route.channel { Label("Channel \(ch)", systemImage: "checkmark") } else { Text("Channel \(ch)") }
+            }
+        }
     }
 }
 
@@ -283,16 +510,7 @@ struct MIDIRouteMenu: View {
             }
         }
         if let r = route {
-            Menu("Channel \(r.channel)") {
-                ForEach(1...16, id: \.self) { ch in
-                    Button {
-                        var nr = r; nr.channel = ch
-                        studio.setMIDIOut(index, nr)
-                    } label: {
-                        if ch == r.channel { Label("Channel \(ch)", systemImage: "checkmark") } else { Text("Channel \(ch)") }
-                    }
-                }
-            }
+            Menu("Channel \(r.channel)") { MIDIChannelMenu(index: index, route: r) }
             Button {
                 var nr = r; nr.playInternal.toggle()
                 studio.setMIDIOut(index, nr)
@@ -309,6 +527,13 @@ struct Ruler: View {
     @EnvironmentObject var studio: Studio
     let ppb: Double
     let totalBeats: Double
+    /// What the current drag is doing, decided where it starts.
+    @State private var drag: DragKind?
+    @State private var overEdge = false
+
+    private enum DragKind { case start, end, region }
+    /// How close (points) to a loop edge counts as grabbing it.
+    private let grab: CGFloat = 8
 
     var body: some View {
         let p = studio.project
@@ -316,22 +541,28 @@ struct Ruler: View {
         Canvas { ctx, size in
             if p.loopEnd > p.loopStart {
                 let r = CGRect(x: p.loopStart * ppb, y: 0, width: (p.loopEnd - p.loopStart) * ppb, height: size.height)
+                let c = p.loopEnabled ? Theme.accent : Theme.grey
                 ctx.fill(Path(r), with: .color(Theme.accent.opacity(p.loopEnabled ? 0.12 : 0.04)))
                 ctx.fill(Path(roundedRect: CGRect(x: r.minX + 1, y: size.height - 5, width: r.width - 2, height: 3), cornerRadius: 1.5),
-                         with: .color(p.loopEnabled ? Theme.accent : Theme.grey))
+                         with: .color(c))
+                // Grab handles on both ends.
+                for x in [r.minX, r.maxX - 4] {
+                    ctx.fill(Path(roundedRect: CGRect(x: x, y: size.height - 16, width: 4, height: 14), cornerRadius: 2), with: .color(c))
+                }
             }
-            let barStep = ppb * bpb < 30 ? 4.0 : (ppb * bpb < 60 ? 2.0 : 1.0)
+            let barStep = barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 30)
+            let tickStep = barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 6)
             var bar = 0.0
             while bar * bpb <= totalBeats {
+                defer { bar += tickStep }
                 let x = bar * bpb * ppb
                 if bar.truncatingRemainder(dividingBy: barStep) == 0 {
                     ctx.fill(Path(CGRect(x: x, y: size.height - 9, width: 1, height: 9)), with: .color(Theme.ink3))
                     ctx.draw(Text("\(Int(bar) + 1)").font(Theme.value(10)).foregroundColor(Theme.ink2),
-                             at: CGPoint(x: x + 5, y: 11), anchor: .leading)
+                             at: CGPoint(x: x + 7, y: 11), anchor: .leading)
                 } else {
                     ctx.fill(Path(CGRect(x: x, y: size.height - 5, width: 1, height: 5)), with: .color(Theme.line))
                 }
-                bar += 1
             }
         }
         .frame(height: rulerHeight)
@@ -341,20 +572,74 @@ struct Ruler: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { g in
-                    guard abs(g.translation.width) > 4 else { return }
-                    let snap = { (x: Double) in max(0, (x / ppb / bpb).rounded() * bpb) }
-                    let a = snap(g.startLocation.x), b = snap(g.location.x)
-                    if a != b {
-                        studio.mutate(coalesce: "loopdrag") { p in
-                            p.loopStart = min(a, b); p.loopEnd = max(a, b); p.loopEnabled = true
-                        }
+                    let p = studio.project
+                    if drag == nil {
+                        guard abs(g.translation.width) > 3 else { return }
+                        let x0 = g.startLocation.x
+                        if abs(x0 - p.loopStart * ppb) <= grab { drag = .start }
+                        else if abs(x0 - p.loopEnd * ppb) <= grab { drag = .end }
+                        else { drag = .region }
+                    }
+                    let bpb = Double(p.beatsPerBar)
+                    // Bars by default; Option snaps to beats.
+                    let unit = NSEvent.modifierFlags.contains(.option) ? 1 : bpb
+                    let snap = { (x: Double) in max(0, (x / ppb / unit).rounded() * unit) }
+                    switch drag {
+                    case .start: studio.setLoop(enabled: true, start: min(snap(g.location.x), p.loopEnd - unit), coalesce: "loopdrag")
+                    case .end: studio.setLoop(enabled: true, end: max(snap(g.location.x), p.loopStart + unit), coalesce: "loopdrag")
+                    case .region:
+                        let a = snap(g.startLocation.x), b = snap(g.location.x)
+                        if a != b { studio.setLoop(enabled: true, start: min(a, b), end: max(a, b), coalesce: "loopdrag") }
+                    case nil: break
                     }
                 }
                 .onEnded { g in
-                    if abs(g.translation.width) <= 4 { studio.seek(max(0, (g.location.x / ppb * 4).rounded() / 4)) }
+                    if drag == nil { studio.seek(max(0, (g.location.x / ppb * 4).rounded() / 4)) }
+                    drag = nil
                 }
         )
-        .help("Click to move the playhead; drag to set the loop")
+        .modifier(EdgeCursor(loopStart: p.loopStart * ppb, loopEnd: p.loopEnd * ppb, grab: grab))
+        .contextMenu { LoopMenuItems() }
+        .help("Click to move the playhead. Drag to set a loop; drag the loop's ends to resize it (Option: by beats). Right-click for loop options.")
+    }
+}
+
+/// Shows the resize cursor over the loop's ends (macOS 13+, where hover location is available).
+private struct EdgeCursor: ViewModifier {
+    let loopStart: Double, loopEnd: Double, grab: CGFloat
+    @State private var pushed = false
+
+    func body(content: Content) -> some View {
+        if #available(macOS 13.0, *) {
+            content.onContinuousHover { phase in
+                var near = false
+                if case let .active(pt) = phase { near = abs(pt.x - loopStart) <= grab || abs(pt.x - loopEnd) <= grab }
+                if near != pushed {
+                    if near { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    pushed = near
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Loop choices shared by the ruler's context menu and the transport's loop menu.
+struct LoopMenuItems: View {
+    @EnvironmentObject var studio: Studio
+
+    var body: some View {
+        let p = studio.project
+        Button(p.loopFollowsSong == true ? "✓ Loop Whole Song" : "Loop Whole Song") { studio.loopWholeSong() }
+        if let id = studio.selectedClipID, let c = studio.clip(id) {
+            Button("Loop Selected Clip (\(c.name))") { studio.loopClip(id) }
+        }
+        Divider()
+        Button("Set Loop Start at Playhead") { studio.setLoopEdgeAtPlayhead(end: false) }
+        Button("Set Loop End at Playhead") { studio.setLoopEdgeAtPlayhead(end: true) }
+        Divider()
+        Button(p.loopEnabled ? "Turn Loop Off" : "Turn Loop On") { studio.setLoop(enabled: !p.loopEnabled) }
     }
 }
 
@@ -364,13 +649,90 @@ struct Playhead: View {
     let height: CGFloat
 
     var body: some View {
-        VStack(spacing: 0) {
-            Triangle().fill(Theme.accent).frame(width: 9, height: 6)
+        Rectangle().fill(Theme.accent)
+            .frame(width: 1.5, height: height)
+            .offset(x: live.beat * ppb - 0.75)
+            .allowsHitTesting(false)
+    }
+}
+
+/// The playhead's marker on the ruler, with a line down to the first track.
+struct PlayheadMarker: View {
+    @EnvironmentObject var live: LiveState
+    let ppb: Double
+
+    var body: some View {
+        ZStack(alignment: .top) {
             Rectangle().fill(Theme.accent).frame(width: 1.5)
+            Triangle().fill(Theme.accent).frame(width: 9, height: 6)
         }
-        .frame(width: 9, height: height)
+        .frame(width: 9, height: rulerHeight)
         .offset(x: live.beat * ppb - 4.5)
         .allowsHitTesting(false)
+    }
+}
+
+/// Horizontal scroll position of the timeline lanes, which the pinned ruler follows.
+final class HorizontalOffset: ObservableObject {
+    @Published var x: CGFloat = 0
+}
+
+/// Reports the enclosing scroll view's horizontal position whenever it scrolls.
+private struct ScrollWatcher: NSViewRepresentable {
+    let offset: HorizontalOffset
+
+    final class Coordinator {
+        var token: NSObjectProtocol?
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard context.coordinator.token == nil else { return }
+        DispatchQueue.main.async {
+            guard context.coordinator.token == nil, let clip = view.enclosingScrollView?.contentView else { return }
+            clip.postsBoundsChangedNotifications = true
+            let offset = self.offset
+            context.coordinator.token = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+            ) { _ in
+                let x = clip.bounds.origin.x
+                if abs(x - offset.x) > 0.25 { offset.x = x }
+            }
+            offset.x = clip.bounds.origin.x
+        }
+    }
+}
+
+/// While playing, turns the page when the playhead runs off the right edge (or is off to the
+/// left), so the timeline keeps up with the song. View › Follow Playhead turns it off.
+private struct PlayheadFollower: View {
+    @EnvironmentObject var live: LiveState
+    @AppStorage("followPlayhead") private var follow = true
+    let ppb: Double
+
+    var body: some View {
+        FollowScroller(x: live.beat * ppb, active: follow && live.isPlaying)
+    }
+}
+
+private struct FollowScroller: NSViewRepresentable {
+    let x: Double
+    let active: Bool
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard active, let scroll = view.enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let visible = clip.bounds
+        guard visible.width > 40 else { return }
+        if x > visible.maxX - 24 || x < visible.minX {
+            let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - visible.width)
+            clip.setBoundsOrigin(NSPoint(x: min(max(0, x - 32), maxX), y: visible.origin.y))
+            scroll.reflectScrolledClipView(clip)
+        }
     }
 }
 
@@ -387,6 +749,7 @@ struct Triangle: Shape {
 
 struct TrackLane: View {
     @EnvironmentObject var studio: Studio
+    @Environment(\.arrangeRowHeight) private var rowHeight
     @EnvironmentObject var model: AppModel
     let track: Track
     let index: Int
@@ -397,32 +760,32 @@ struct TrackLane: View {
         let bpb = Double(studio.project.beatsPerBar)
         ZStack(alignment: .topLeading) {
             Canvas { ctx, size in
+                // Beat lines when zoomed in; zoomed out, bar lines thinned so they stay ≥ 8 pt apart.
+                let step = ppb >= 14 ? 1 : bpb * barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 8)
                 var beat = 0.0
                 while beat <= totalBeats {
                     let isBar = beat.truncatingRemainder(dividingBy: bpb) == 0
-                    if isBar || ppb >= 14 {
-                        ctx.fill(Path(CGRect(x: beat * ppb, y: 0, width: 1, height: size.height)),
-                                 with: .color(isBar ? Theme.line : Theme.line.opacity(0.4)))
-                    }
-                    beat += 1
+                    ctx.fill(Path(CGRect(x: beat * ppb, y: 0, width: 1, height: size.height)),
+                             with: .color(isBar ? Theme.line : Theme.line.opacity(0.4)))
+                    beat += step
                 }
             }
             .contentShape(Rectangle())
-            .gesture(SpatialTapGesture(count: 2).onEnded { e in
-                let start = floor(e.location.x / ppb / bpb) * bpb
-                studio.addClip(track: index, start: start, length: bpb * 4)
-                model.editorTab = .notes
-            })
-            .simultaneousGesture(SpatialTapGesture().onEnded { e in
+            .onClicks(single: { loc in
                 // A click on empty space selects the track and moves the playhead there (16th grid),
                 // so the next Play starts from that point.
                 studio.selectedTrackID = track.id
-                studio.seek(max(0, (e.location.x / ppb * 4).rounded() / 4))
+                studio.seek(max(0, (loc.x / ppb * 4).rounded() / 4))
+            }, double: { loc in
+                let start = floor(loc.x / ppb / bpb) * bpb
+                studio.addClip(track: index, start: start, length: bpb * 4)
+                model.editorTab = .notes
             })
 
             ForEach(track.clips) { clip in
                 ClipView(clip: clip, track: track, trackIndex: index, ppb: ppb)
             }
+            RecordingBand(track: track, ppb: ppb)
         }
         .frame(height: rowHeight)
         .background(Theme.surface.opacity(studio.selectedTrackID == track.id ? 1 : 0.55))
@@ -433,6 +796,7 @@ struct TrackLane: View {
 
 struct ClipView: View {
     @EnvironmentObject var studio: Studio
+    @Environment(\.arrangeRowHeight) private var rowHeight
     @EnvironmentObject var model: AppModel
     let clip: Clip
     let track: Track
@@ -453,8 +817,13 @@ struct ClipView: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .padding(.horizontal, 8).padding(.top, 5)
-            MiniNotes(clip: clip, drums: track.patch.engine == .drums)
-                .padding(EdgeInsets(top: 22, leading: 6, bottom: 6, trailing: 6))
+            if let audio = clip.audio {
+                AudioWaveform(region: audio, seconds: clip.length * 60 / studio.project.tempo)
+                    .padding(EdgeInsets(top: rowHeight >= 46 ? 20 : 4, leading: 0, bottom: 4, trailing: 0))
+            } else if rowHeight >= 46 {
+                MiniNotes(clip: clip, drums: track.patch.engine == .drums)
+                    .padding(EdgeInsets(top: 22, leading: 6, bottom: 6, trailing: 6))
+            }
             HStack {
                 Spacer()
                 Rectangle().fill(Color.white.opacity(0.001)).frame(width: 8)
@@ -491,6 +860,8 @@ struct ClipView: View {
         })
         .simultaneousGesture(TapGesture(count: 2).onEnded { model.editorTab = .notes })
         .contextMenu {
+            Button("Loop This Clip") { studio.loopClip(clip.id) }
+            Divider()
             Button("Duplicate") { _ = try? studio.duplicateClip(clip.id) }
             Button("Delete", role: .destructive) { try? studio.removeClip(clip.id) }
         }
@@ -513,6 +884,33 @@ struct MiniNotes: View {
                 ctx.fill(Path(roundedRect: CGRect(x: x, y: y, width: w, height: 2), cornerRadius: 1),
                          with: .color(.white.opacity(0.45 + 0.55 * n.velocity)))
             }
+        }
+    }
+}
+
+/// Scrolls the timeline's horizontal scroll view when the studio asks for a beat (rewinding),
+/// leaving the vertical position alone.
+private struct HorizontalScroller: NSViewRepresentable {
+    let reveal: Studio.Reveal
+    let ppb: Double
+
+    final class Coordinator { var serial = 0 }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard reveal.serial != context.coordinator.serial else { return }
+        context.coordinator.serial = reveal.serial
+        // Find the scroll view after this layout pass.
+        DispatchQueue.main.async {
+            guard let scroll = view.enclosingScrollView else { return }
+            let clip = scroll.contentView
+            let x = reveal.beat <= 0 ? 0 : max(0, reveal.beat * ppb - 24)
+            let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - clip.bounds.width)
+            // Not animated: an animated scroll doesn't report its end position, which the pinned
+            // ruler follows.
+            clip.setBoundsOrigin(NSPoint(x: min(x, maxX), y: clip.bounds.origin.y))
+            scroll.reflectScrolledClipView(clip)
         }
     }
 }

@@ -12,6 +12,31 @@ public enum EngineCommand {
     case audition(track: String, notes: [(offset: Double, pitch: Int, velocity: Double, duration: Double)])
     case panic
     case attachMIDI(MIDISender, latency: Double)
+    /// While recording the transport doesn't stop at the song end (it still loops when the loop is on).
+    /// Turning it on also captures a new `recordAnchor`.
+    case setRecording(Bool)
+    /// Plays a note right away and reports when it sounds (`EngineStatus.lastPing`), for latency calibration.
+    case ping(track: String, pitch: Int, velocity: Double, duration: Double)
+}
+
+/// Ties the transport to the clock: `beat` sounds at mach host time `hostTime` (output latency
+/// included, the same time base as MIDI timestamps) and the song moves at `tempo`.
+public struct TimeAnchor: Sendable, Equatable {
+    public var hostTime: UInt64
+    public var beat: Double
+    public var tempo: Double
+
+    static let ticksPerSecond: Double = {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return 1e9 * Double(tb.denom) / Double(tb.numer)
+    }()
+
+    /// The beat sounding at `host` (mach host time).
+    public func beat(at host: UInt64) -> Double {
+        let dt = (Double(host) - Double(hostTime)) / TimeAnchor.ticksPerSecond
+        return beat + dt * tempo / 60
+    }
 }
 
 public struct EngineStatus {
@@ -20,8 +45,20 @@ public struct EngineStatus {
     public var masterPeak: Float = 0
     public var trackIDs: [String] = []
     public var trackPeaks: [Float] = []
+    /// Set on the first played block after recording starts.
+    public var recordAnchor: TimeAnchor?
+    /// Host time (output latency included) the latest ping started sounding, and how many there have been.
+    public var lastPing: UInt64 = 0
+    public var pingCount = 0
     /// Most recent master output samples (mono), oldest first, for an oscilloscope.
     public var scope: [Float] = Array(repeating: 0, count: EngineCore.scopeSize)
+    /// Loudness of the master output (LUFS); integrated and true peak since playback started.
+    public var lufsMomentary = -120.0
+    public var lufsShortTerm = -120.0
+    public var lufsIntegrated = -120.0
+    public var truePeakDb = -120.0
+    /// Deepest gain reduction of the master bus limiters since the last status (dB).
+    public var masterLimiterDb = 0.0
 }
 
 public struct MixAnalysis: Sendable {
@@ -34,6 +71,10 @@ public struct MixAnalysis: Sendable {
     public var lowRmsDb = -180.0
     public var midRmsDb = -180.0
     public var highRmsDb = -180.0
+    /// Gated integrated loudness and true peak of the master (EBU R128).
+    public var integratedLufs = -120.0
+    public var maxShortTermLufs = -120.0
+    public var truePeakDb = -120.0
     public var tracks: [TrackStats] = []
 }
 
@@ -51,10 +92,16 @@ public final class EngineCore {
     private var masterGain = 1.0
     private var limiterGain = 1.0
     private var limiterRelease: Double
+    private var recording = false
+    private var needAnchor = false
+    private var recordAnchor: TimeAnchor?
+    private var renderHost: UInt64 = 0
+    private var lastPing: UInt64 = 0
+    private var pingCount = 0
     private var auditions: [(track: String, startIn: Int, pitch: Int, velocity: Double, durSamples: Int, tag: Int)] = []
 
-    private let commands = OSAllocatedUnfairLock<[EngineCommand]>(initialState: [])
-    private let statusLock = OSAllocatedUnfairLock<EngineStatus>(initialState: EngineStatus())
+    private let commands = UnfairLock<[EngineCommand]>(initialState: [])
+    private let statusLock = UnfairLock<EngineStatus>(initialState: EngineStatus())
 
     private let busL = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
     private let busR = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
@@ -62,6 +109,10 @@ public final class EngineCore {
     public static let scopeSize = 512
     private let scopeRing = UnsafeMutablePointer<Float>.allocate(capacity: EngineCore.scopeSize)
     private var scopeW = 0
+    private let loudness: LoudnessMeter
+    private var maxShortTerm = -120.0
+    private var loudnessTick = 0
+    private var statusTick = 0
 
     // Analysis (offline)
     var analyzing = false
@@ -81,6 +132,7 @@ public final class EngineCore {
 
     public init(sampleRate: Double) {
         self.sampleRate = sampleRate
+        loudness = LoudnessMeter(sampleRate: sampleRate)
         limiterRelease = exp(-1 / (0.08 * sampleRate))
         auditions.reserveCapacity(256)
         anBands[0].set(.lowpass, freq: 250, q: 0.7, sr: sampleRate)
@@ -118,6 +170,7 @@ public final class EngineCore {
         case .play:
             if !playing {
                 playing = true
+                if !analyzing { loudness.reset() }
                 for t in tracks { t.seek(beat) }
             }
         case .stop:
@@ -138,6 +191,16 @@ public final class EngineCore {
             midiSender = sender
             outputLatency = latency
             for t in tracks { t.midiSender = sender }
+        case .setRecording(let on):
+            recording = on
+            needAnchor = on
+            if on { recordAnchor = nil }
+        case let .ping(id, pitch, vel, dur):
+            auditions.append((id, 0, pitch, vel, Int(dur * sampleRate), 0))
+            if renderHost != 0 {
+                lastPing = renderHost + UInt64(outputLatency * hostTicksPerSecond)
+                pingCount += 1
+            }
         case .panic:
             auditions.removeAll()
             for t in tracks { t.allNotesOff(); for v in t.voices { v.kill() } }
@@ -154,7 +217,7 @@ public final class EngineCore {
         for t in p.tracks {
             let proc = trackMap[t.id] ?? TrackProcessor(id: t.id, patch: t.patch)
             proc.midiSender = midiSender
-            proc.load(t, ctx: ctx, beat: beat)
+            proc.load(t, ctx: ctx, beat: beat, plugins: p.plugins)
             next.append(proc)
             map[t.id] = proc
         }
@@ -165,6 +228,7 @@ public final class EngineCore {
         for slot in p.masterEffects {
             let proc = masterFX.first(where: { $0.id == slot.id && $0.kind == slot.kind })?.proc ?? makeEffect(slot.kind, sr: sampleRate)
             proc.update(slot, ctx: ctx)
+            if let pf = proc as? PluginFX { pf.render = p.plugins[slot.id] }
             fx.append((slot.id, slot.kind, slot.enabled, proc))
         }
         masterFX = fx
@@ -180,6 +244,7 @@ public final class EngineCore {
     /// `hostTime` is the mach host time of the buffer's first frame (0 if unknown); it timestamps MIDI output.
     public func render(frames: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, hostTime: UInt64 = 0) {
         if let m = midiSender { m.time = hostTime == 0 ? 0 : hostTime + UInt64(outputLatency * hostTicksPerSecond) }
+        renderHost = hostTime
         drain()
         let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo)
         let beatsPerSample = tempo / 60 / sampleRate
@@ -189,12 +254,23 @@ public final class EngineCore {
             if let m = midiSender, hostTime != 0 {
                 m.time = hostTime + UInt64((outputLatency + Double(offset) / sampleRate) * hostTicksPerSecond)
             }
-            if playing { advanceSequencer(n, beatsPerSample: beatsPerSample, ctx: ctx) }
+            var audioBeat: Double?
+            if playing {
+                if needAnchor && hostTime != 0 {
+                    let t = hostTime + UInt64((outputLatency + Double(offset) / sampleRate) * hostTicksPerSecond)
+                    recordAnchor = TimeAnchor(hostTime: t, beat: beat, tempo: tempo)
+                    needAnchor = false
+                }
+                let b0 = beat
+                advanceSequencer(n, beatsPerSample: beatsPerSample, ctx: ctx)
+                // After a loop wrap, play audio from the loop start.
+                audioBeat = beat >= b0 ? b0 : beat - Double(n) * beatsPerSample
+            }
             processAuditions(n, ctx: ctx)
 
             for i in 0..<n { busL[i] = 0; busR[i] = 0 }
             for t in tracks {
-                t.render(n, ctx: ctx)
+                t.render(n, ctx: ctx, audioBeat: audioBeat)
                 let g0 = t.gain, g1 = t.targetGain
                 t.gain = g1
                 let panL = min(1, 1 - t.pan), panR = min(1, 1 + t.pan)
@@ -239,6 +315,13 @@ public final class EngineCore {
                 }
             }
             if analyzing { anCount += n }
+            if playing || analyzing {
+                loudness.process(left + offset, right + offset, n)
+                if analyzing {
+                    loudnessTick += n
+                    if loudnessTick >= Int(sampleRate * 0.1) { loudnessTick = 0; maxShortTerm = max(maxShortTerm, loudness.shortTerm) }
+                }
+            }
             masterPeak = max(masterPeak * 0.995, pk)
             offset += n
         }
@@ -249,6 +332,7 @@ public final class EngineCore {
         guard let p = project else { return }
         let span = Double(n) * beatsPerSample
         var end = beat + span
+        // Loops while recording too: the recorder folds each pass of a take back onto the loop.
         if p.loopEnabled && beat < p.loopEnd && end >= p.loopEnd {
             for t in tracks { t.schedule(from: beat, to: p.loopEnd, ctx: ctx) }
             for t in tracks { t.releasePending() }
@@ -258,7 +342,7 @@ public final class EngineCore {
             for t in tracks { t.schedule(from: beat, to: end, ctx: ctx) }
         }
         beat = end
-        if !p.loopEnabled && beat > max(p.songEnd, 1) + 0.001 && tracks.allSatisfy({ $0.pendingOffs.isEmpty }) {
+        if !p.loopEnabled && !recording && beat > max(p.songEnd, 1) + 0.001 && tracks.allSatisfy({ $0.pendingOffs.isEmpty }) {
             playing = false
         }
     }
@@ -288,9 +372,25 @@ public final class EngineCore {
     }
 
     private func publishStatus() {
-        let playing = self.playing, beat = self.beat, mp = masterPeak
+        let playing = self.playing, beat = self.beat, mp = masterPeak, anchor = recordAnchor
+        let ping = lastPing, pings = pingCount
+        let m = loudness.momentary, st = loudness.shortTerm, tpk = loudness.truePeakDb
+        var gr = 0.0
+        for fx in masterFX { if let lim = fx.proc as? LimiterFX { gr = max(gr, lim.reduction) } }
+        // Integrated is gated over every block so far: refresh it a few times a second.
+        statusTick += 1
+        let integrated: Double? = statusTick % 16 == 0 ? loudness.integrated : nil
         statusLock.withLockIfAvailable { s in
+            for fx in masterFX { (fx.proc as? LimiterFX)?.reduction = 0 }
+            s.lufsMomentary = m
+            s.lufsShortTerm = st
+            if let integrated { s.lufsIntegrated = integrated }
+            s.truePeakDb = tpk
+            s.masterLimiterDb = gr
+            s.lastPing = ping
+            s.pingCount = pings
             s.playing = playing
+            s.recordAnchor = anchor
             s.beat = beat
             s.masterPeak = mp
             let size = EngineCore.scopeSize
@@ -307,6 +407,9 @@ public final class EngineCore {
         analyzing = true
         anSumSq = 0; anPeak = 0; anCount = 0; anClipped = 0; anMaxGR = 0
         anBandSq = [0, 0, 0]
+        loudness.reset()
+        maxShortTerm = -120
+        loudnessTick = 0
         for t in tracks { t.sumSquares = 0; t.sampleCount = 0; t.analysisPeak = 0 }
     }
 
@@ -321,6 +424,9 @@ public final class EngineCore {
         a.lowRmsDb = gainToDb(sqrt(anBandSq[0] / c))
         a.midRmsDb = gainToDb(sqrt(anBandSq[1] / c))
         a.highRmsDb = gainToDb(sqrt(anBandSq[2] / c))
+        a.integratedLufs = loudness.integrated
+        a.maxShortTermLufs = maxShortTerm
+        a.truePeakDb = loudness.truePeakDb
         a.tracks = tracks.map {
             MixAnalysis.TrackStats(id: $0.id, peakDb: gainToDb(Double($0.analysisPeak)),
                                    rmsDb: gainToDb(sqrt($0.sumSquares / Double(max($0.sampleCount, 1)))))

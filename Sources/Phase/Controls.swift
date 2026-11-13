@@ -162,13 +162,50 @@ struct DragNumber: View {
         Text(String(format: format, value))
             .font(font)
             .foregroundStyle(start != nil ? Theme.accent : Theme.ink)
-            .gesture(DragGesture(minimumDistance: 1).onChanged { g in
-                if start == nil { start = value }
-                let delta = (g.translation.width - g.translation.height) / 4 * step
-                onChange(min(max((start! + delta / step).rounded() * step, range.lowerBound), range.upperBound))
-            }.onEnded { _ in start = nil })
-            .onHover { inside in if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+            // An AppKit surface takes the drag: in the hidden title bar a SwiftUI drag also moves the window.
+            .overlay(DragSurface { phase, dx, dy in
+                switch phase {
+                case .began: start = value
+                case .changed:
+                    guard let start else { return }
+                    let delta = (dx - dy) / 4 * step
+                    onChange(min(max((start + delta / step).rounded() * step, range.lowerBound), range.upperBound))
+                case .ended: start = nil
+                }
+            })
             .help("Drag to change")
+    }
+}
+
+/// Reports mouse drags (in points from where the drag started, y down) without ever moving the window.
+private struct DragSurface: NSViewRepresentable {
+    enum Phase { case began, changed, ended }
+    let onDrag: (Phase, CGFloat, CGFloat) -> Void
+
+    func makeNSView(context: Context) -> SurfaceView { SurfaceView() }
+    func updateNSView(_ view: SurfaceView, context: Context) { view.onDrag = onDrag }
+
+    final class SurfaceView: NSView {
+        var onDrag: ((Phase, CGFloat, CGFloat) -> Void)?
+        private var origin: NSPoint?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeUpDown) }
+
+        override func mouseDown(with event: NSEvent) {
+            origin = NSEvent.mouseLocation
+            onDrag?(.began, 0, 0)
+        }
+        override func mouseDragged(with event: NSEvent) {
+            guard let origin else { return }
+            let p = NSEvent.mouseLocation
+            onDrag?(.changed, p.x - origin.x, origin.y - p.y)
+        }
+        override func mouseUp(with event: NSEvent) {
+            origin = nil
+            onDrag?(.ended, 0, 0)
+        }
     }
 }
 

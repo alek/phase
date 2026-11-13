@@ -4,7 +4,6 @@ extension Studio {
     /// A short four-bar loop so the app opens with something playable.
     nonisolated public static func demoProject() -> Project {
         var p = Project(name: "Demo", tempo: 112)
-        p.loopEnd = 16
 
         func track(_ name: String, _ preset: String, color: Int, volume: Double) -> Track {
             var t = Track(id: p.makeId("t"), name: name, colorIndex: color, patch: Presets.named(preset)!.patch)
@@ -68,6 +67,7 @@ extension Studio {
 
         p.tracks = [drums, bass, pad, bells]
         p.masterEffects = [fx(.compressor, ["threshold": -14, "ratio": 2.5, "makeup": 2])]
+        p.fitLoopToSong()
         return p
     }
 }

@@ -66,14 +66,14 @@ struct SynthPanel: View {
             .padding(.horizontal, 14).frame(height: 46)
 
             if let route = track.midiOut {
-                MIDIBanner(route: route, connected: studio.midiDestinations.contains { $0.name == route.device }) {
+                MIDIBanner(index: index, route: route, connected: studio.midiDestinations.contains { $0.name == route.device }) {
                     studio.setMIDIOut(index, nil)
                 }
                 .padding(.horizontal, 14).padding(.bottom, 10)
             }
 
             ScrollView(.vertical) {
-                FlowLayout(spacing: 10) {
+                FlowStack(spacing: 10) {
                     ForEach(SynthCatalog.sections(for: patch.engine), id: \.self) { section in
                         let params = SynthCatalog.params.filter { $0.section == section && ($0.engine == nil || $0.engine == patch.engine) }
                         let sectionColor = Theme.sectionColor(section, isEngine: params.first?.engine != nil)
@@ -313,6 +313,7 @@ struct Keyboard: View {
 }
 
 /// Wrapping layout for panel sections.
+@available(macOS 13, *)
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
@@ -342,6 +343,7 @@ struct FlowLayout: Layout {
 }
 
 struct MIDIBanner: View {
+    let index: Int
     let route: MIDIRoute
     let connected: Bool
     let disconnect: () -> Void
@@ -355,6 +357,17 @@ struct MIDIBanner: View {
                  : "\(route.device) isn't connected, so the internal synth plays instead.")
                 .font(Theme.label(12)).foregroundStyle(Theme.ink)
             Spacer()
+            Menu { MIDIChannelMenu(index: index, route: route) } label: {
+                HStack(spacing: 4) {
+                    Text("Channel \(route.channel)")
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                }
+                .font(Theme.label(12)).foregroundStyle(Theme.ink)
+                .padding(.horizontal, 10).frame(height: 22)
+                .background(Capsule().fill(Theme.inset))
+            }
+            .labelMenuStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .help("MIDI channel for this track")
             Button("Use internal synth", action: disconnect)
                 .buttonStyle(.plain).font(Theme.label(12)).foregroundStyle(Theme.ink2)
         }

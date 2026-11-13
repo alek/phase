@@ -175,7 +175,7 @@ final class Voice {
         case .fm: fm.render(n, freq: freq, m: m, p: patch.fm, sr: sr, bufL, bufR)
         case .additive: additive.render(n, freq: freq, m: m, p: patch.additive, sr: sr, bufL, bufR)
         case .pluck: pluck.render(n, freq: freq, p: patch.pluck, sr: sr, bufL, bufR)
-        case .modal: modal.render(n, freq: freq, sr: sr, bufL, bufR)
+        case .modal: modal.render(n, freq: freq, sr: sr, held: !released, bufL, bufR)
         case .drums: alive = drum.render(n, p: patch.drums, sr: sr, bufL, bufR)
         }
 

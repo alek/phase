@@ -1,3 +1,4 @@
+import AppKit
 import PhaseCore
 import SwiftUI
 
@@ -16,18 +17,22 @@ struct TransportBar: View {
                 .padding(.leading, 80) // clear the traffic lights
 
             HStack(spacing: 8) {
-                CircleButton(symbol: "backward.end.fill", size: 28) { studio.returnToStart() }
-                    .help("Return to start (Return)")
+                CircleButton(symbol: "backward.end.fill", size: 28) {
+                    studio.returnToStart(loop: NSEvent.modifierFlags.contains(.option))
+                }
+                .help("Return to the start of the song (Return). Option-click: the start of the loop.")
                 CircleButton(symbol: live.isPlaying ? "stop.fill" : "play.fill", size: 36, filled: true,
                              fill: live.isPlaying ? Theme.accent : Theme.ink, glyph: live.isPlaying ? .white : Theme.onInk) {
                     studio.togglePlay()
                 }
                 .help("Play / stop (Space)")
+                RecordButton(size: 28)
                 PillToggle(title: "loop", on: studio.project.loopEnabled, onColor: Theme.accent, onText: .white) {
                     studio.setLoop(enabled: !studio.project.loopEnabled)
                 }
                 .fixedSize()
                 .help("Loop between the markers on the ruler (⌘L)")
+                LoopRange()
             }
 
             PositionDisplay().fixedSize()
@@ -50,6 +55,7 @@ struct TransportBar: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 }
             }
+            .fixedSize()
 
             Spacer(minLength: 8)
 
@@ -112,7 +118,7 @@ struct PositionDisplay: View {
                 Text(String(format: "%02d", tick)).foregroundStyle(live.isPlaying ? Theme.accent : Theme.ink3)
             }
             .font(Theme.display(30))
-            .tracking(-0.5)
+            .trackingIfAvailable(-0.5)
             Text(String(format: "%d:%05.2f", Int(secs) / 60, secs.truncatingRemainder(dividingBy: 60)))
                 .font(Theme.value(10))
                 .foregroundStyle(Theme.ink3)
@@ -151,8 +157,16 @@ struct Scope: View {
 
 struct MCPStatusPill: View {
     @EnvironmentObject var model: AppModel
+
+    var body: some View { ClaudeToggle(session: model.claude) }
+}
+
+/// Shows and hides the Claude window; the studio window resizes around it.
+private struct ClaudeToggle: View {
+    @EnvironmentObject var model: AppModel
     @EnvironmentObject var studio: Studio
-    @Environment(\.openWindow) private var openWindow
+    @ObservedObject var session: ClaudeSession
+    @Environment(\.openClaude) private var openClaude
 
     var body: some View {
         let (color, text): (Color, String) = {
@@ -163,16 +177,59 @@ struct MCPStatusPill: View {
             }
         }()
         let recent = studio.activity.last.map { Date().timeIntervalSince($0.date) < 2 } ?? false
-        Button { openWindow(id: ClaudeSession.windowID) } label: {
+        let on = session.isShown
+        Button { session.toggle { openClaude() } } label: {
             HStack(spacing: 7) {
                 Circle().fill(recent ? Theme.accent : color).frame(width: 7, height: 7)
-                Text(text).font(Theme.label(12)).foregroundStyle(Theme.ink)
+                Text(text).font(Theme.label(12)).foregroundStyle(on ? Theme.onInk : Theme.ink)
             }
             .padding(.horizontal, 12).frame(height: 28)
-            .background(Capsule().fill(Theme.surface))
-            .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+            .background(Capsule().fill(on ? Theme.ink : Theme.surface))
+            .overlay(Capsule().stroke(on ? Theme.ink : Theme.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .help("Open Claude in a window beside the studio (⌘K). Setup for other agents is in the Agent tab.")
+        .help(on ? "Hide Claude; the studio grows to fill the screen (⌘K opens it again)"
+                 : "Open Claude beside the studio, which shrinks to make room (⌘K). Setup for other agents is in the Agent tab.")
+    }
+}
+
+/// The loop's bars, editable by dragging the numbers, with a menu of quick choices.
+struct LoopRange: View {
+    @EnvironmentObject var studio: Studio
+
+    var body: some View {
+        let p = studio.project
+        let bar = Double(p.beatsPerBar)
+        let first = p.loopStart / bar + 1, last = p.loopEnd / bar
+        HStack(spacing: 4) {
+            DragNumber(value: first, range: 1...max(1, last), step: 1, format: "%.0f", font: Theme.value(13)) { v in
+                studio.setLoop(enabled: true, start: (v.rounded() - 1) * bar, coalesce: "loopstart")
+            }
+            .help("First bar of the loop (drag up or down)")
+            Text("–").font(Theme.value(13)).foregroundStyle(Theme.ink3)
+            DragNumber(value: last, range: max(1, first)...999, step: 1, format: "%.0f", font: Theme.value(13)) { v in
+                studio.setLoop(enabled: true, end: max(v.rounded(), first) * bar, coalesce: "loopend")
+            }
+            .help("Last bar of the loop (drag up or down)")
+            Button { studio.loopWholeSong() } label: {
+                Image(systemName: "arrow.left.and.right.square")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(p.loopFollowsSong == true ? Theme.accent : Theme.ink2)
+            }
+            .buttonStyle(.plain)
+            .help(p.loopFollowsSong == true
+                  ? "The loop covers the whole song and grows with it"
+                  : "Reset the loop to the whole song (⇧⌘L)")
+            Menu {
+                LoopMenuItems()
+            } label: {
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(p.loopFollowsSong == true ? Theme.accent : Theme.ink2)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help(p.loopFollowsSong == true ? "Loop options. The loop covers the whole song and grows with it (orange)." : "Loop options")
+        }
+        .opacity(p.loopEnabled ? 1 : 0.5)
+        .fixedSize()
     }
 }

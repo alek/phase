@@ -1,9 +1,13 @@
 // swift-tools-version:6.0
+import Foundation
 import PackageDescription
+
+// PHASE_LEGACY=1 builds the macOS 12–14 variant (see scripts/build-app.sh --dist).
+let legacy = ProcessInfo.processInfo.environment["PHASE_LEGACY"] != nil
 
 let package = Package(
     name: "Phase",
-    platforms: [.macOS(.v15)],
+    platforms: [legacy ? .macOS(.v12) : .macOS(.v15)],
     products: [
         .executable(name: "Phase", targets: ["Phase"]),
         .executable(name: "phase-mcp", targets: ["phase-mcp"]),

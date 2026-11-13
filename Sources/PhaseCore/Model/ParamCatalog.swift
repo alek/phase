@@ -114,7 +114,11 @@ public enum SynthCatalog {
         choice("modal.material", "Material", "Resonator", ModalMaterial.self, engine: .modal)
         num("modal.decay", "Decay", "Resonator", 0.05, 10, unit: "s", log: true, engine: .modal)
         num("modal.damping", "Damping", "Resonator", 0, 1, engine: .modal, "How much faster upper modes decay")
-        num("modal.hardness", "Hardness", "Resonator", 0, 1, engine: .modal, "Mallet hardness (brightness of strike)")
+        num("modal.hardness", "Hardness", "Resonator", 0, 1, engine: .modal, "Mallet hardness (brightness of strike, or of the bow)")
+        choice("modal.excitation", "Excite", "Resonator", ModalExcitation.self, engine: .modal,
+               "strike: one hit; bow: sustained friction while held; scrape: gritty, irregular friction while held")
+        num("modal.inharmonicity", "Stiffness", "Resonator", 0, 1, engine: .modal, "Stretches partials sharp like a stiff string or bar")
+        num("modal.rattle", "Rattle", "Resonator", 0, 1, engine: .modal, "Buzz of something loose on the resonator (bolt on a piano string)")
 
         // Drums
         num("drums.kickTune", "Kick Tune", "Kick", 30, 120, unit: "Hz", engine: .drums)
@@ -275,6 +279,29 @@ public struct EffectParamSpec: Sendable {
 }
 
 public enum EffectCatalog {
+    /// Display name.
+    public static func title(_ kind: EffectKind) -> String {
+        switch kind {
+        case .eq: return "EQ"
+        case .parametric: return "Parametric EQ"
+        case .multiband: return "Multiband"
+        case .glue: return "Glue compressor"
+        case .deesser: return "De-esser"
+        case .transient: return "Transient shaper"
+        case .autofilter: return "Auto filter"
+        default: return kind.rawValue.capitalized
+        }
+    }
+
+    /// Menu groups, in order. Every built-in kind is in exactly one.
+    public static let families: [(name: String, kinds: [EffectKind])] = [
+        ("EQ and tone", [.parametric, .eq, .exciter, .autofilter]),
+        ("Dynamics", [.compressor, .glue, .multiband, .deesser, .transient, .gate]),
+        ("Saturation", [.tape, .drive, .bitcrush]),
+        ("Space and modulation", [.reverb, .delay, .chorus, .phaser, .width]),
+        ("Master output", [.clipper, .limiter, .utility]),
+    ]
+
     public static func summary(_ kind: EffectKind) -> String {
         switch kind {
         case .drive: return "Tube-style tanh saturation with tone control"
@@ -286,6 +313,19 @@ public enum EffectCatalog {
         case .eq: return "3-band EQ: low shelf, sweepable mid, high shelf"
         case .compressor: return "Stereo-linked feed-forward compressor"
         case .autofilter: return "Resonant filter with LFO sweep"
+        case .limiter: return "Lookahead brickwall limiter: gain into a ceiling (mastering loudness)"
+        case .width: return "Mid/side stereo width with mono bass"
+        case .parametric: return "6-band parametric EQ: 24 dB/oct low and high cuts, shelves, two bells; stereo, mid or side"
+        case .multiband: return "3-band compressor on Linkwitz-Riley crossovers, threshold and gain per band"
+        case .glue: return "Bus compressor: soft knee, sidechain high-pass, parallel mix (glues groups and the mix)"
+        case .deesser: return "Turns down sibilance above a frequency when it gets loud"
+        case .tape: return "Oversampled tape saturation with head bump and top roll-off"
+        case .exciter: return "Adds harmonics to the top end for presence and air"
+        case .transient: return "Boosts or softens attack and sustain, independent of level"
+        case .gate: return "Noise gate / expander with hold and hysteresis"
+        case .clipper: return "Oversampled soft clipper: shaves peaks before the limiter"
+        case .utility: return "Gain, balance, polarity flip, mono and DC filter"
+        case .plugin: return "An Audio Unit effect installed on this Mac (add_plugin, plugin_params)"
         }
     }
 
@@ -318,6 +358,64 @@ public enum EffectCatalog {
             return [p("mode", "Mode", 0, 2, 0, "", "0 lowpass, 1 highpass, 2 bandpass"), p("cutoff", "Cutoff", 20, 20000, 1200, "Hz", log: true),
                     p("resonance", "Reso", 0, 1, 0.4), p("rate", "Rate", 0.01, 20, 0.5, "Hz", log: true), p("depth", "Depth", 0, 1, 0.5, "", "Sweep depth (1 = ±4 octaves)"),
                     p("mix", "Mix", 0, 1, 1)]
+        case .limiter:
+            return [p("gain", "Gain", 0, 24, 0, "dB", "Drives the mix into the ceiling: more gain, louder master"),
+                    p("ceiling", "Ceiling", -6, 0, -1, "dB", "No sample goes above this (-1 dB leaves room for true peaks)"),
+                    p("release", "Release", 10, 1000, 120, "ms", log: true)]
+        case .width:
+            return [p("width", "Width", 0, 2, 1, "", "0 mono, 1 unchanged, 2 twice as wide"),
+                    p("monoBass", "Mono below", 0, 300, 0, "Hz", "Keeps the low end centred below this frequency (0 = off)")]
+        case .parametric:
+            return [p("lowCut", "Low cut", 0, 400, 0, "Hz", "24 dB/oct high-pass (below 10 Hz = off)"),
+                    p("lowFreq", "Low Hz", 30, 500, 100, "Hz", log: true), p("lowGain", "Low", -18, 18, 0, "dB"),
+                    p("bell1Freq", "Bell 1 Hz", 40, 16000, 300, "Hz", log: true), p("bell1Gain", "Bell 1", -18, 18, 0, "dB"),
+                    p("bell1Q", "Q 1", 0.2, 10, 1, log: true, "Width: low is broad, high is narrow"),
+                    p("bell2Freq", "Bell 2 Hz", 40, 16000, 3000, "Hz", log: true), p("bell2Gain", "Bell 2", -18, 18, 0, "dB"),
+                    p("bell2Q", "Q 2", 0.2, 10, 1, log: true, "Width: low is broad, high is narrow"),
+                    p("highFreq", "High Hz", 1500, 16000, 8000, "Hz", log: true), p("highGain", "High", -18, 18, 0, "dB"),
+                    p("highCut", "High cut", 1000, 22000, 22000, "Hz", log: true, "24 dB/oct low-pass (20 kHz and up = off)"),
+                    p("mode", "Mode", 0, 2, 0, "", "0 stereo, 1 mid only, 2 side only")]
+        case .multiband:
+            return [p("lowFreq", "Low X", 40, 500, 150, "Hz", log: true, "Crossover between low and mid bands"),
+                    p("highFreq", "High X", 1000, 10000, 3000, "Hz", log: true, "Crossover between mid and high bands"),
+                    p("lowThresh", "Low thr", -60, 0, -20, "dB"), p("midThresh", "Mid thr", -60, 0, -20, "dB"),
+                    p("highThresh", "High thr", -60, 0, -20, "dB"), p("ratio", "Ratio", 1, 20, 2.5, log: true),
+                    p("attack", "Attack", 0.1, 100, 15, "ms", log: true), p("release", "Release", 10, 1000, 150, "ms", log: true),
+                    p("lowGain", "Low out", -12, 12, 0, "dB"), p("midGain", "Mid out", -12, 12, 0, "dB"), p("highGain", "High out", -12, 12, 0, "dB")]
+        case .glue:
+            return [p("threshold", "Thresh", -40, 0, -18, "dB"), p("ratio", "Ratio", 1, 10, 2, log: true, "2 gentle glue, 4 punchy, 10 squash"),
+                    p("attack", "Attack", 0.1, 30, 10, "ms", log: true, "Slower lets drum transients through"),
+                    p("release", "Release", 50, 1200, 300, "ms", log: true), p("knee", "Knee", 0, 12, 6, "dB"),
+                    p("sidechainHP", "SC HP", 20, 300, 80, "Hz", log: true, "Low end below this doesn't drive the compressor"),
+                    p("makeup", "Makeup", 0, 18, 0, "dB"), p("mix", "Mix", 0, 1, 1, "", "Below 1 blends in the dry signal (parallel compression)")]
+        case .deesser:
+            return [p("freq", "Freq", 3000, 12000, 6000, "Hz", log: true, "Sibilance above this is reduced"),
+                    p("threshold", "Thresh", -50, 0, -24, "dB"), p("range", "Range", 0, 24, 8, "dB", "Most it will turn down"),
+                    p("listen", "Listen", 0, 1, 0, "", "1 plays only the band it is listening to, to find the S's")]
+        case .tape:
+            return [p("drive", "Drive", 0, 18, 6, "dB", "How hard the tape is hit"), p("bias", "Bias", 0, 1, 0.3, "", "Asymmetry: more even harmonics"),
+                    p("warmth", "Warmth", 0, 1, 0.5, "", "Low head bump and softer top"),
+                    p("output", "Output", -18, 6, 0, "dB"), p("mix", "Mix", 0, 1, 1)]
+        case .exciter:
+            return [p("freq", "Freq", 1000, 12000, 3000, "Hz", log: true, "Harmonics are made from the band above this"),
+                    p("drive", "Drive", 0, 1, 0.5), p("amount", "Amount", 0, 1, 0.3)]
+        case .transient:
+            return [p("attack", "Attack", -100, 100, 0, "%", "Positive: punchier hits; negative: softer"),
+                    p("sustain", "Sustain", -100, 100, 0, "%", "Positive: longer tails and more room; negative: tighter"),
+                    p("output", "Output", -18, 6, 0, "dB")]
+        case .gate:
+            return [p("threshold", "Thresh", -80, 0, -50, "dB"), p("range", "Range", 0, 80, 40, "dB", "How far it turns down when closed"),
+                    p("attack", "Attack", 0.05, 50, 0.5, "ms", log: true), p("hold", "Hold", 0, 500, 50, "ms"),
+                    p("release", "Release", 5, 1000, 120, "ms", log: true)]
+        case .clipper:
+            return [p("gain", "Gain", 0, 18, 0, "dB", "Drives the signal into the clipper"),
+                    p("ceiling", "Ceiling", -6, 0, -0.5, "dB"), p("softness", "Soft", 0, 1, 0.3, "", "0 hard clip, 1 round")]
+        case .utility:
+            return [p("gain", "Gain", -36, 24, 0, "dB"), p("balance", "Balance", -1, 1, 0),
+                    p("invert", "Polarity", 0, 3, 0, "", "Flip polarity: 0 none, 1 left, 2 right, 3 both"),
+                    p("mono", "Mono", 0, 1, 0, "", "1 folds to mono"), p("dcFilter", "DC filter", 0, 1, 0, "", "1 removes DC offset (5 Hz high-pass)")]
+        case .plugin:
+            return [] // its own parameters, through the plugin
         }
     }
 
