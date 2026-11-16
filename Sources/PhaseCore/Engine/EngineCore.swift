@@ -104,6 +104,10 @@ public final class EngineCore {
     private var playing = false
     private var beat = 0.0
     private var tempo = 120.0
+    /// Tempo over the song when sections change it; nil when constant.
+    private var tempoMap: TempoMap?
+    /// Tempo the effects were last set up for (tempo-synced delays, LFOs).
+    private var effectTempo = 120.0
     private var masterGain = 1.0
     private var limiterGain = 1.0
     private var limiterRelease: Double
@@ -180,7 +184,7 @@ public final class EngineCore {
     }
 
     func handle(_ c: EngineCommand) {
-        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo)
+        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo, tempoMap: tempoMap)
         switch c {
         case .load(let p):
             apply(p)
@@ -223,6 +227,7 @@ public final class EngineCore {
             }
         case let .countIn(beats, bpb):
             guard !playing else { break }
+            if let m = tempoMap { tempo = m.tempo(at: beat) }
             countInTotal = max(1, Int(beats * 60 / tempo * sampleRate))
             countInLeft = countInTotal
             countInBar = max(1, bpb)
@@ -243,9 +248,11 @@ public final class EngineCore {
 
     private func apply(_ p: CompiledProject) {
         project = p
-        tempo = p.tempo
+        tempoMap = p.tempoMap.isConstant ? nil : p.tempoMap
+        tempo = tempoMap?.tempo(at: beat) ?? p.tempo
+        effectTempo = tempo
         masterGain = p.masterGain
-        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo)
+        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo, tempoMap: tempoMap)
         var next: [TrackProcessor] = []
         var map: [String: TrackProcessor] = [:]
         for t in p.tracks {
@@ -280,11 +287,16 @@ public final class EngineCore {
         if let m = midiSender { m.time = hostTime == 0 ? 0 : hostTime + UInt64(outputLatency * hostTicksPerSecond) }
         renderHost = hostTime
         drain()
-        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo)
-        let beatsPerSample = tempo / 60 / sampleRate
         var offset = 0
         while offset < frames {
             let n = min(kBlock, frames - offset)
+            // Section tempos and ramps: the tempo is read again every block.
+            if let m = tempoMap {
+                tempo = m.tempo(at: beat)
+                if abs(tempo - effectTempo) > effectTempo * 0.005 { retempo() }
+            }
+            let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo, tempoMap: tempoMap)
+            let beatsPerSample = tempo / 60 / sampleRate
             if let m = midiSender, hostTime != 0 {
                 m.time = hostTime + UInt64((outputLatency + Double(offset) / sampleRate) * hostTicksPerSecond)
             }
@@ -405,6 +417,20 @@ public final class EngineCore {
             offset += n
         }
         publishStatus()
+    }
+
+    /// Sets tempo-synced effects (delays, LFOs) to the current tempo.
+    private func retempo() {
+        guard let p = project else { return }
+        effectTempo = tempo
+        let ctx = RenderContext(sampleRate: sampleRate, tempo: tempo, tempoMap: tempoMap)
+        for (t, ct) in zip(tracks, p.tracks) {
+            for (fx, slot) in zip(t.effects, ct.effects) { fx.proc.update(slot, ctx: ctx) }
+        }
+        for (b, cb) in zip(buses, p.buses) {
+            for (fx, slot) in zip(b.effects, cb.effects) { fx.proc.update(slot, ctx: ctx) }
+        }
+        for (fx, slot) in zip(masterFX, p.masterEffects) { fx.proc.update(slot, ctx: ctx) }
     }
 
     /// The count-in metronome at `k` samples in: a short sine blip on every beat, higher on the bar.

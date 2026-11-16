@@ -60,6 +60,7 @@ struct EditorPane: View {
                 case .record: RecordView()
                 case .synth: SynthEditorView()
                 case .effects: EffectsView()
+                case .song: SongView()
                 case .agent: AgentPanel()
                 }
             }

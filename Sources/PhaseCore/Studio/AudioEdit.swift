@@ -66,9 +66,8 @@ extension Studio {
         guard let clip = clip(id) else { throw StudioError("No clip '\(id)'. Call get_project to list clip ids.") }
         guard let region = clip.audio else { throw StudioError("Clip '\(clip.name)' has notes, not audio. Audio editing works on recorded clips.") }
         guard let data = AudioPool.data(region.file) else { throw StudioError("Can't read the audio file \(region.file).") }
-        let spb = 60 / project.tempo
         let from = max(0, Int(region.offset * data.sampleRate))
-        let count = min(data.count - from, Int(clip.length * spb * data.sampleRate))
+        let count = min(data.count - from, Int(project.seconds(from: clip.start, to: clip.end) * data.sampleRate))
         guard count > 0 else { return ([], data.sampleRate, clip) }
         let samples = Array(UnsafeBufferPointer(start: data.samples + from, count: count))
         return (samples, data.sampleRate, clip)
@@ -97,8 +96,9 @@ extension Studio {
             ti = i
         }
         guard project.tracks[ti].isAudio else { throw StudioError("\(project.tracks[ti].name) is an instrument track; import audio onto an audio track.") }
-        let length = data.seconds * project.tempo / 60
-        let at = start ?? project.tracks[ti].clips.map(\.end).max() ?? 0
+        let at = max(0, start ?? project.tracks[ti].clips.map(\.end).max() ?? 0)
+        // Beats the file lasts from where it lands (tempo changes included).
+        let length = project.tempoMap.beat(after: at, seconds: data.seconds) - at
         let id = mutate { p -> String in
             let id = p.makeId("c")
             p.tracks[ti].clips.append(Clip(id: id, name: name, start: max(0, at), length: length, audio: AudioRegion(file: url.path)))
@@ -125,7 +125,7 @@ extension Studio {
     /// stays where it sounds, notes stay on their beats. An audio clip can't reach past its file.
     public func trimClip(_ id: String, start: Double? = nil, end: Double? = nil, coalesce: String? = nil) throws {
         guard let c = clip(id) else { throw StudioError("No clip '\(id)'.") }
-        let spb = 60 / project.tempo
+        let spb = 60 / project.tempo(at: c.start)
         var newStart = max(0, start ?? c.start)
         var newEnd = end ?? c.end
         if let a = c.audio, let data = AudioPool.data(a.file) {
@@ -157,7 +157,7 @@ extension Studio {
         let loc = try clipLocation(id)
         let c = project.tracks[loc.track].clips[loc.clip]
         guard beat > c.start + 0.01 && beat < c.end - 0.01 else { throw StudioError("Beat \(beat) isn't inside the clip (\(c.start)–\(c.end)).") }
-        let spb = 60 / project.tempo
+        let spb = 60 / project.tempo(at: c.start)
         let at = beat - c.start
         return mutate { p in
             var left = c, right = c
@@ -191,7 +191,7 @@ extension Studio {
         }
         let (x, sr, clip) = try audioClipSamples(id)
         guard !x.isEmpty else { throw StudioError("The clip has no audio in it.") }
-        let spb = 60 / project.tempo, tempo = project.tempo
+        let tempo = project.tempo(at: clip.start), spb = 60 / tempo
 
         if op == .trimSilence {
             // By default, just above the clip's own noise floor (what's left after cleaning counts as silence).

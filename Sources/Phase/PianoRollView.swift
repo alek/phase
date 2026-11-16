@@ -89,7 +89,18 @@ struct PianoRoll: View {
         }
     }
 
+    /// Scrolls sideways when the window is too narrow for every control, instead of clipping them.
     private var toolbar: some View {
+        GeometryReader { g in
+            ScrollView(.horizontal, showsIndicators: false) {
+                toolbarRow.frame(minWidth: g.size.width, minHeight: 40, maxHeight: 40)
+            }
+        }
+        .frame(height: 40)
+        .background(Theme.body)
+    }
+
+    private var toolbarRow: some View {
         HStack(spacing: 14) {
             Text(clip.name).font(Theme.title(13)).foregroundStyle(Theme.ink).lineLimit(1)
             labeled("length") {
@@ -123,7 +134,10 @@ struct PianoRoll: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            if !drums { developMenu }
+            if !drums {
+                developMenu
+                harmonyControls
+            }
             Spacer(minLength: 0)
             // The hint gives way first when the window is narrow.
             Text("Click to add, drag to move or resize, click a note to delete")
@@ -134,8 +148,7 @@ struct PianoRoll: View {
                 .frame(width: 80)
                 .help("Zoom")
         }
-        .padding(.horizontal, 14).frame(height: 40)
-        .background(Theme.body)
+        .padding(.horizontal, 14)
     }
 
     /// Motif development on the whole clip: append a variation, turn it into a pulse, shape dynamics.
@@ -165,6 +178,65 @@ struct PianoRoll: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .help("Develop the clip as a motif: append variations (diatonic in the track's key), make it a pulse, shape its dynamics")
+    }
+
+    /// Key regions of this clip in song beats, while the track is locked to its key.
+    private var lockedRegions: [(start: Double, end: Double, scale: HarmonicSpace.Scale?)] {
+        guard track.scaleLock == true, !drums else { return [] }
+        return studio.project.keyRegions(from: clip.start, to: clip.end, track: track)
+    }
+
+    /// Key lock (entered notes snap into the key at that point of the song, following section key
+    /// changes), and harmonizing: write a harmony track for this one, or rewrite this harmony.
+    private var harmonyControls: some View {
+        let locked = track.scaleLock == true
+        let regions = studio.project.keyRegions(from: clip.start, to: clip.end, track: track)
+        let keyText = regions.compactMap { $0.scale?.spelledName }.reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }.joined(separator: " → ")
+        let melody = track.harmonyOf.flatMap { id in studio.project.tracks.first { $0.id == id } }
+        return HStack(spacing: 8) {
+            Button {
+                if let i = studio.project.trackIndex(id: track.id) { studio.updateTrack(i) { $0.scaleLock = locked ? nil : true } }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: locked ? "lock.fill" : "lock.open").font(.system(size: 10, weight: .semibold))
+                    Text(locked ? (keyText.isEmpty ? "key lock" : keyText) : "key lock").lineLimit(1)
+                }
+                .font(Theme.label(12)).foregroundStyle(locked ? Color.white : Theme.ink)
+                .padding(.horizontal, 12).frame(height: 24)
+                .background(Capsule().fill(locked ? Theme.accent : Theme.inset))
+            }
+            .buttonStyle(.plain).fixedSize()
+            .disabled(regions.allSatisfy { $0.scale == nil })
+            .help(regions.allSatisfy { $0.scale == nil }
+                  ? "Give the track or the song's sections a key to lock notes to it"
+                  : "Only notes in the key (\(keyText)) can be entered; it follows the sections' key changes")
+            Menu {
+                if let melody, let mi = studio.project.trackIndex(id: melody.id), let ti = studio.project.trackIndex(id: track.id) {
+                    Section("Rewrite as a harmony of \(melody.name)") {
+                        ForEach(Harmonizer.Style.allCases, id: \.self) { st in
+                            Button(st.title) { try? studio.harmonize(melody: mi, style: st, into: ti) }
+                        }
+                    }
+                }
+                Section("New harmony track for \(track.name)") {
+                    ForEach(Harmonizer.Style.allCases, id: \.self) { st in
+                        Button(st.title) {
+                            if let i = studio.project.trackIndex(id: track.id) { _ = try? studio.harmonize(melody: i, style: st) }
+                        }
+                    }
+                }
+                if !locked, let i = studio.project.trackIndex(id: track.id) {
+                    Divider()
+                    Button("Move Notes into Key") { studio.updateTrack(i) { $0.scaleLock = true }; studio.snapToKey(track: i) }
+                }
+            } label: {
+                Text(melody != nil ? "Harmony of \(melody!.name)" : "Harmonize").font(Theme.label(12)).foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 12).frame(height: 24)
+                    .background(Capsule().fill(Theme.inset))
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("Write a harmony part (thirds, sixths, chords, counter-melody) in the key of each section")
+        }
     }
 
     private func labeled<C: View>(_ label: String, @ViewBuilder _ c: () -> C) -> some View {
@@ -204,7 +276,9 @@ struct PianoRoll: View {
     }
 
     private func gridCanvas(color: Color) -> some View {
-        let bpb = Double(studio.project.beatsPerBar)
+        let meter = studio.project.meterMap
+        let bars = Set(meter.bars(from: clip.start, to: clip.end).map { (($0.beat - clip.start) * 1000).rounded() })
+        let regions = lockedRegions
         return Canvas { ctx, size in
             for p in bottomPitch...topPitch {
                 let y = CGFloat(topPitch - p) * rowH
@@ -215,10 +289,26 @@ struct PianoRoll: View {
                     ctx.fill(Path(CGRect(x: 0, y: y + rowH - 0.5, width: size.width, height: 0.5)), with: .color(Theme.line))
                 }
             }
+            // Key lock: rows outside the key at that point are greyed; the tonic row is tinted.
+            for r in regions {
+                guard let sc = r.scale else { continue }
+                let x0 = (r.start - clip.start) * ppb, w = (r.end - r.start) * ppb
+                for p in bottomPitch...topPitch {
+                    let y = CGFloat(topPitch - p) * rowH
+                    if !Harmonizer.inKey(p, sc) {
+                        ctx.fill(Path(CGRect(x: x0, y: y, width: w, height: rowH)), with: .color(Theme.ink.opacity(0.13)))
+                    } else if (p - sc.root) % 12 == 0 {
+                        ctx.fill(Path(CGRect(x: x0, y: y, width: w, height: rowH)), with: .color(Theme.accent.opacity(0.08)))
+                    }
+                }
+                if r.start > clip.start {
+                    ctx.fill(Path(CGRect(x: x0 - 1, y: 0, width: 2, height: size.height)), with: .color(Theme.accent.opacity(0.5)))
+                }
+            }
             var t = 0.0
             while t <= clip.length + 1e-9 {
                 let x = t * ppb
-                let isBar = abs(t.truncatingRemainder(dividingBy: bpb)) < 1e-6
+                let isBar = bars.contains((t * 1000).rounded())
                 let isBeat = abs(t - t.rounded()) < 1e-6
                 if isBar || isBeat || grid * ppb >= 10 {
                     ctx.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
@@ -258,9 +348,10 @@ struct PianoRoll: View {
                         origin = base[i]
                         mode = edge ? .resize : .move
                     } else {
-                        let pitch = topPitch - Int(g.startLocation.y / rowH)
                         let start = max(0, floor(g.startLocation.x / ppb / grid) * grid)
                         guard start < clip.length else { return }
+                        // A key-locked track takes the nearest note in key.
+                        let pitch = studio.project.constrain(topPitch - Int(g.startLocation.y / rowH), at: clip.start + start, track: track)
                         origin = Note(pitch: pitch, start: start, duration: lastLength, velocity: newVelocity)
                         base.append(origin)
                         editIndex = base.count - 1
@@ -275,7 +366,8 @@ struct PianoRoll: View {
                 switch mode! {
                 case .move:
                     n.start = max(0, origin.start + ((g.translation.width / ppb) / grid).rounded() * grid)
-                    let newPitch = max(bottomPitch, min(topPitch, origin.pitch - Int((g.translation.height / rowH).rounded())))
+                    let raw = max(bottomPitch, min(topPitch, origin.pitch - Int((g.translation.height / rowH).rounded())))
+                    let newPitch = raw == origin.pitch ? raw : studio.project.constrain(raw, at: clip.start + n.start, track: track)
                     if newPitch != notes[editIndex].pitch && newPitch != n.pitch {
                         studio.audition(track: track.id, notes: [(0, newPitch, n.velocity, 0.15)])
                     }

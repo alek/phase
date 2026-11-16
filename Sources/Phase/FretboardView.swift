@@ -122,7 +122,7 @@ struct HarmonyNotesHeader: View {
                 Text("in").font(Theme.label(11)).foregroundStyle(Theme.ink3)
                 Text(scale.spelledName).font(Theme.title(13)).foregroundStyle(Theme.ink)
                 Text(space.lens != nil ? "chosen" : space.fretScale == space.chartScale ? "track chart"
-                     : (space.fretScale == space.trackKey ? "track key" : "from the song"))
+                     : (space.fretScale == space.trackKey ? (space.keyFromSection ? "section key" : "track key") : "from the song"))
                     .font(Theme.label(10)).foregroundStyle(Theme.ink3)
                     .padding(.horizontal, 6).frame(height: 16)
                     .background(Capsule().stroke(Theme.line, lineWidth: 1))

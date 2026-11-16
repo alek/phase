@@ -164,6 +164,12 @@ public struct Track: Codable, Equatable, Identifiable, Sendable {
     public var chart: HarmonyChart?
     /// Id of the bus this track plays into; nil plays straight into the master.
     public var output: String?
+    /// How much of the section groove (swing, push, humanizing) the track takes, 0…1; nil is 1.
+    public var grooveAmount: Double?
+    /// Restricts entered notes to the key at that point in the song (section key, else the track's).
+    public var scaleLock: Bool?
+    /// Melody track this track harmonizes.
+    public var harmonyOf: String?
 
     public var isAudio: Bool { audioInput != nil }
 
@@ -237,6 +243,10 @@ public struct Project: Codable, Equatable, Sendable {
     public var tracks: [Track]
     /// Submix buses (optional so older project files open).
     public var buses: [Bus]?
+    /// Song sections (Intro, Verse…), each with optional tempo, meter, groove and key.
+    public var sections: [SongSection]?
+    /// The key changes the song may make, as a state machine.
+    public var keyGraph: KeyGraph?
     public var nextId: Int
 
     public init(name: String = "Untitled", tempo: Double = 120) {

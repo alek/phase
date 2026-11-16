@@ -45,6 +45,8 @@ struct CompiledTrack {
 /// absolute-beat events sorted by time, mute/solo resolved to gains.
 public struct CompiledProject {
     var tempo: Double
+    /// Tempo over the song (section tempos and ramps).
+    var tempoMap: TempoMap
     var loopEnabled: Bool
     var loopStart: Double
     var loopEnd: Double
@@ -61,6 +63,8 @@ public struct CompiledProject {
     public init(_ p: Project, midi: MIDIHub? = nil, plugins: [String: PluginRender] = [:]) {
         self.plugins = plugins
         tempo = max(p.tempo, 1)
+        tempoMap = TempoMap(p)
+        let grooves = GrooveMap(p)
         loopEnabled = p.loopEnabled && p.loopEnd > p.loopStart
         loopStart = p.loopStart
         loopEnd = p.loopEnd
@@ -71,7 +75,7 @@ public struct CompiledProject {
         let busList = p.busList
         buses = busList.map { CompiledBus(id: $0.id, effects: $0.effects, gain: $0.mute ? 0 : dbToGain($0.volumeDb), pan: $0.pan) }
         let anySolo = p.tracks.contains { $0.solo }
-        tracks = p.tracks.map { t in
+        tracks = p.tracks.enumerated().map { ti, t in
             var events: [CompiledEvent] = []
             var audioClips: [CompiledAudioClip] = []
             for clip in t.clips {
@@ -83,9 +87,13 @@ public struct CompiledProject {
                     continue
                 }
                 if t.isAudio { continue }
-                for n in clip.notes where n.start < clip.length && n.start >= 0 {
+                for (ni, n) in clip.notes.enumerated() where n.start < clip.length && n.start >= 0 {
                     let dur = min(n.duration, clip.length - n.start)
-                    events.append(CompiledEvent(beat: clip.start + n.start, pitch: n.pitch, velocity: n.velocity, duration: max(dur, 0.01)))
+                    let start = clip.start + n.start
+                    // Section grooves move notes (swing, push, humanizing) as the track allows.
+                    let g = grooves.apply(start: start, end: start + max(dur, 0.01), velocity: n.velocity, amount: t.grooveAmount ?? 1,
+                                          seed: UInt64(ti) << 40 ^ (clip.id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 } & 0xFFFFFF) << 16 ^ UInt64(ni))
+                    events.append(CompiledEvent(beat: g.start, pitch: n.pitch, velocity: g.velocity, duration: max(g.end - g.start, 0.01)))
                 }
             }
             events.sort { $0.beat < $1.beat }

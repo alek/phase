@@ -42,6 +42,8 @@ final class HarmonyModel: ObservableObject {
     /// Key of the instrument track: the one written on its About page if it reads as a scale,
     /// else the one its notes fit best. Chords outside it are dimmed on the map.
     @Published private(set) var trackKey: HS.Scale?
+    /// The key came from the song section at the playhead, not the track.
+    @Published private(set) var keyFromSection = false
     /// Scale of the instrument track's chart mark at the last sync, if the mark names one.
     @Published private(set) var chartScale: HS.Scale?
     /// Track the view last synced to, so a selection the view already handled isn't read twice.
@@ -104,7 +106,10 @@ final class HarmonyModel: ObservableObject {
         syncedTrackID = studio.selectedTrackID
         pinned = false
         weights = HS.pitchWeights(in: studio.project, around: beat)
-        trackKey = track.flatMap { Self.key(of: $0, weights: weights) }
+        // A section's key (song form) wins over the track's own.
+        let sectionKey = studio.project.sectionKey(at: beat).flatMap(HS.scale)
+        keyFromSection = sectionKey != nil
+        trackKey = sectionKey ?? track.flatMap { Self.key(of: $0, weights: weights) }
         let own = mode.showsNotes ? track?.id : nil
         let heard = HS.pitches(in: studio.project, at: beat, excluding: own)
         // The track's chart, when Claude wrote one, says what the part plays over, unless the
@@ -937,7 +942,7 @@ extension AppModel {
         if let scale {
             out["scale"] = scale.spelledName
             out["scale_from"] = space.lens != nil ? "chosen" : scale == space.chartScale ? "track chart"
-                : scale == space.trackKey ? "track key" : "song"
+                : scale == space.trackKey ? (space.keyFromSection ? "section key" : "track key") : "song"
             out["scale_tones"] = scale.pitchClasses.map { names[$0] }
             out["avoid_notes"] = scale.pitchClasses.filter { HS.role(of: $0, chord: chord, scale: scale) == .avoid }.map { names[$0] }
             out["numeral"] = HS.numeral(of: chord, in: scale)

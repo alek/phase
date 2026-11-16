@@ -40,9 +40,7 @@ struct TransportBar: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 18) {
                 field("bpm") {
-                    DragNumber(value: studio.project.tempo, range: 20...300, font: Theme.value(15)) { v in
-                        studio.mutate(coalesce: "tempo") { $0.tempo = v }
-                    }
+                    TempoField()
                 }
                 field("meter") {
                     Menu {
@@ -123,17 +121,40 @@ struct CountInMenu: View {
     }
 }
 
+/// The tempo at the playhead. With section tempos it edits the section setting the tempo there
+/// (and shows the ramp), else the song's tempo.
+private struct TempoField: View {
+    @EnvironmentObject var studio: Studio
+    @EnvironmentObject var live: LiveState
+
+    var body: some View {
+        let p = studio.project
+        let setter = p.sectionList.last { $0.start <= live.beat + 1e-9 && ($0.tempo != nil || $0.rampTo != nil) }
+        let shown = p.sections == nil ? p.tempo : p.tempo(at: live.beat)
+        DragNumber(value: shown.rounded(), range: 20...300, font: Theme.value(15)) { v in
+            if let s = setter {
+                studio.updateSection(s.id, coalesce: "tempo") { $0.tempo = v }
+            } else {
+                studio.mutate(coalesce: "tempo") { $0.tempo = v }
+            }
+        }
+        .foregroundStyle(setter?.rampTo != nil ? Theme.accent : Theme.ink)
+        .help(setter.map { "Tempo of \($0.name)\($0.rampTo != nil ? ", ramping to \(Int($0.rampTo!))" : "")" } ?? "Song tempo")
+    }
+}
+
 struct PositionDisplay: View {
     @EnvironmentObject var studio: Studio
     @EnvironmentObject var live: LiveState
 
     var body: some View {
-        let bpb = Double(studio.project.beatsPerBar)
-        let bar = Int(live.beat / bpb) + 1
-        let beatIn = live.beat.truncatingRemainder(dividingBy: bpb)
+        // Bars and time follow section meters and tempos.
+        let pos = studio.project.meterMap.position(at: live.beat)
+        let bar = pos.bar + 1
+        let beatIn = pos.beatInBar
         let beat = Int(beatIn) + 1
         let tick = Int((beatIn - floor(beatIn)) * 100)
-        let secs = live.beat * 60 / studio.project.tempo
+        let secs = studio.project.seconds(at: live.beat)
         VStack(alignment: .leading, spacing: 0) {
             if live.countIn > 0 {
                 // Counting in before a take: beats left.

@@ -99,6 +99,12 @@ public final class MCPTools {
     Buses: add_bus / route_track send tracks into a submix with its own chain (add_effect target = the bus name). glitch_submix glitches \
     a group of tracks together (stutter, reverse, tape stop, scatter, freeze, chop, crush, filter sweeps; beat-synced and seeded) while \
     the rest stays clean.
+    Song form: add_section / set_sections mark Intro, Verse, Drop… on the timeline; each section can set its tempo (ramp_to for \
+    accelerando or ritardando), meter, groove (set_groove: swing, shuffle, MPC, push, humanize, accents; track_groove sets how much a \
+    track follows) and key. The key graph (set_key_graph, add_key_transition, suggest_key_graph) is a state machine of the key changes \
+    the song may make; walk_key_graph assigns section keys along it, and get_form flags section key changes the graph doesn't allow. \
+    harmonize writes a harmony track for a melody (thirds, sixths, chords, counter-melody) in each section's key; key-locked tracks \
+    (set_scale_lock) keep entered notes in key.
     Every edit is undoable (history tool).
     """
 
@@ -250,6 +256,7 @@ public final class MCPTools {
             "song_end_beat": r4(p.songEnd),
             "master": ["volume_db": r1(p.masterVolumeDb), "effects": p.masterEffects.map(effectJSON)],
             "buses": p.busList.map(busJSON),
+            "sections": p.sectionList.map(sectionJSON),
             "transport": ["playing": studio.live.isPlaying, "beat": r4(studio.live.beat)],
             "file": studio.fileURL?.path ?? NSNull(),
             "tracks": p.tracks.enumerated().map { trackJSON($0.element, index: $0.offset, notes: notes) },
@@ -290,12 +297,23 @@ public final class MCPTools {
         if needed > studio.project.tracks[loc.track].clips[loc.clip].length + 0.25 {
             try studio.updateClip(clipID) { $0.length = ceil(needed / bar) * bar }
         }
+        // A key-locked track (harmony parts) keeps its notes in the key at each point of the song.
+        let p = studio.project, track = p.tracks[loc.track], at = track.clips[loc.clip].start
+        var snapped = 0
+        let notes = notes.map { n -> Note in
+            var n = n
+            let q = p.constrain(n.pitch, at: at + n.start, track: track)
+            if q != n.pitch { n.pitch = q; snapped += 1 }
+            return n
+        }
         try studio.editNotes(clip: clipID) { list, _ in
             if replace { list.removeAll() }
             list += notes
         }
         let c = studio.clip(clipID)!
-        return ["clip": clipID, "added": notes.count, "note_count": c.notes.count, "clip_length": c.length]
+        var out: JSONDict = ["clip": clipID, "added": notes.count, "note_count": c.notes.count, "clip_length": c.length]
+        if snapped > 0 { out["snapped_to_key"] = snapped }
+        return out
     }
 
     // MARK: Tool definitions
@@ -1230,6 +1248,7 @@ public final class MCPTools {
             return d
         }
 
+        t += formTools()
         return t
     }
 

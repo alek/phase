@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum EditorTab: String, CaseIterable {
-    case notes = "Notes", about = "About", harmony = "Harmony", record = "Record", synth = "Synth", effects = "Effects", agent = "Agent"
+    case notes = "Notes", about = "About", harmony = "Harmony", song = "Song", record = "Record", synth = "Synth", effects = "Effects", agent = "Agent"
 }
 
 @MainActor
@@ -63,6 +63,8 @@ final class AppModel: ObservableObject {
     let server: MCPHTTPServer
     @Published var serverState: MCPHTTPServer.State = .starting
     @Published var editorTab: EditorTab = .notes
+    /// Section picked on the timeline's section lane or in the song tab.
+    @Published var selectedSectionID: String?
     @Published var exportMessage: String?
     let typing = MusicalTyping()
     let harmony = HarmonyModel()

@@ -14,7 +14,7 @@ public enum OfflineRenderer {
         core.handle(.play)
         core.resetAnalysis()
 
-        let seconds = max(endBeat - startBeat, 0) * 60 / compiled.tempo
+        let seconds = max(compiled.tempoMap.seconds(from: startBeat, to: endBeat), 0)
         let musicFrames = Int(seconds * sampleRate)
         let totalFrames = musicFrames + Int(max(tail, 0) * sampleRate)
         let block = 4096

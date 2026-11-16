@@ -3,6 +3,8 @@ import Foundation
 struct RenderContext {
     var sampleRate: Double
     var tempo: Double
+    /// Tempo over the song when it changes (sections); nil when constant.
+    var tempoMap: TempoMap? = nil
 }
 
 /// One polyphonic voice: engine generator → filter → amp envelope, with per-voice LFOs,

@@ -15,6 +15,7 @@ extension EnvironmentValues {
     }
 }
 private let rulerHeight: CGFloat = 28
+private let sectionLaneHeight: CGFloat = 26
 private let headerWidth: CGFloat = 310
 /// Horizontal zoom range in points per beat: from a whole long song on screen to single 16ths.
 private let minPPB = 0.5, maxPPB = 80.0
@@ -67,6 +68,21 @@ struct ArrangementView: View {
             } else {
                 // The column header and ruler sit above the vertical scroll view, so they stay put
                 // while the tracks scroll under them; the ruler follows the lanes' horizontal scroll.
+                // Above them, the song's sections.
+                HStack(spacing: 0) {
+                    SectionHeaderCell().frame(width: headerWidth).background(Theme.body).zIndex(1)
+                    Hairline(vertical: true).zIndex(1)
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .overlay(alignment: .topLeading) {
+                            SectionLane(ppb: ppb, height: sectionLaneHeight)
+                                .frame(width: totalBeats * ppb, height: sectionLaneHeight, alignment: .topLeading)
+                                .offset(x: -horizontal.x)
+                        }
+                        .clipped()
+                }
+                .frame(height: sectionLaneHeight)
+                Hairline()
                 HStack(spacing: 0) {
                     ColumnHeader().frame(width: headerWidth).background(Theme.body).zIndex(1)
                     Hairline(vertical: true).zIndex(1)
@@ -370,6 +386,16 @@ struct TrackHeader: View {
                 }
             }
             Menu("Output") { OutputMenuItems(track: track, index: index) }
+            if !track.isAudio && track.patch.engine != .drums {
+                Menu("Harmonize") {
+                    ForEach(Harmonizer.Style.allCases, id: \.self) { st in
+                        Button(st.title) { _ = try? studio.harmonize(melody: index, style: st) }
+                    }
+                }
+                Button(track.scaleLock == true ? "✓ Lock to Key" : "Lock to Key") {
+                    studio.updateTrack(index) { $0.scaleLock = track.scaleLock == true ? nil : true }
+                }
+            }
             Menu("Color") {
                 ForEach(0..<8, id: \.self) { c in Button("Color \(c + 1)") { studio.updateTrack(index) { $0.colorIndex = c } } }
             }
@@ -574,17 +600,22 @@ struct Ruler: View {
                     ctx.fill(Path(roundedRect: CGRect(x: x, y: size.height - 16, width: 4, height: 14), cornerRadius: 2), with: .color(c))
                 }
             }
-            let barStep = barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 30)
-            let tickStep = barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 6)
-            var bar = 0.0
-            while bar * bpb <= totalBeats {
-                defer { bar += tickStep }
-                let x = bar * bpb * ppb
-                if bar.truncatingRemainder(dividingBy: barStep) == 0 {
-                    ctx.fill(Path(CGRect(x: x, y: size.height - 9, width: 1, height: 9)), with: .color(Theme.ink3))
-                    ctx.draw(Text("\(Int(bar) + 1)").font(Theme.value(10)).foregroundColor(Theme.ink2),
-                             at: CGPoint(x: x + 7, y: 11), anchor: .leading)
-                } else {
+            let barStep = Int(barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 30))
+            let tickStep = Int(barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 6))
+            // Bars from the meter map: sections that change meter start a new run of bars.
+            let meter = p.meterMap
+            // Meter changes are written next to their bar number, whatever the label stride.
+            let changes = Dictionary(p.sectionList.filter { $0.beatsPerBar != nil }.map { (($0.start * 1000).rounded(), "\($0.beatsPerBar!)/\($0.beatUnit ?? 4)") },
+                                     uniquingKeysWith: { a, _ in a })
+            for (beat, index) in meter.bars(from: 0, to: totalBeats) {
+                let x = beat * ppb
+                let change = meter.isUniform ? nil : changes[(beat * 1000).rounded()]
+                if index % barStep == 0 || change != nil {
+                    ctx.fill(Path(CGRect(x: x, y: size.height - 9, width: 1, height: 9)), with: .color(change != nil ? Theme.accent : Theme.ink3))
+                    var label = Text("\(index + 1)").font(Theme.value(10)).foregroundColor(Theme.ink2)
+                    if let change { label = label + Text(" \(change)").font(Theme.value(9)).foregroundColor(Theme.accent) }
+                    ctx.draw(label, at: CGPoint(x: x + 7, y: 11), anchor: .leading)
+                } else if index % tickStep == 0 {
                     ctx.fill(Path(CGRect(x: x, y: size.height - 5, width: 1, height: 5)), with: .color(Theme.line))
                 }
             }
@@ -782,16 +813,23 @@ struct TrackLane: View {
 
     var body: some View {
         let bpb = Double(studio.project.beatsPerBar)
+        let meter = studio.project.meterMap
         ZStack(alignment: .topLeading) {
             Canvas { ctx, size in
                 // Beat lines when zoomed in; zoomed out, bar lines thinned so they stay ≥ 8 pt apart.
-                let step = ppb >= 14 ? 1 : bpb * barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 8)
-                var beat = 0.0
-                while beat <= totalBeats {
-                    let isBar = beat.truncatingRemainder(dividingBy: bpb) == 0
-                    ctx.fill(Path(CGRect(x: beat * ppb, y: 0, width: 1, height: size.height)),
-                             with: .color(isBar ? Theme.line : Theme.line.opacity(0.4)))
-                    beat += step
+                let bars = meter.bars(from: 0, to: totalBeats)
+                if ppb >= 14 {
+                    var beat = 0.0
+                    while beat <= totalBeats {
+                        ctx.fill(Path(CGRect(x: beat * ppb, y: 0, width: 1, height: size.height)), with: .color(Theme.line.opacity(0.4)))
+                        beat += 1
+                    }
+                    for b in bars { ctx.fill(Path(CGRect(x: b.beat * ppb, y: 0, width: 1, height: size.height)), with: .color(Theme.line)) }
+                } else {
+                    let stride = Int(barStride(ppb: ppb, beatsPerBar: bpb, minPoints: 8))
+                    for b in bars where b.index % stride == 0 {
+                        ctx.fill(Path(CGRect(x: b.beat * ppb, y: 0, width: 1, height: size.height)), with: .color(Theme.line))
+                    }
                 }
             }
             .contentShape(Rectangle())

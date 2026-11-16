@@ -193,28 +193,33 @@ final class TrackProcessor {
     /// Mixes the audio clips under [from, from + n samples) into mixL/mixR, with short fades at
     /// the clip edges so cuts don't click.
     private func renderAudio(_ n: Int, from: Double, ctx: RenderContext) {
-        let bps = ctx.tempo / 60 / ctx.sampleRate, spb = 60 / ctx.tempo
+        let bps = ctx.tempo / 60 / ctx.sampleRate
         let end = from + Double(n) * bps
         let fade = 0.003 // seconds
+        let map = ctx.tempoMap
+        func secs(_ a: Double, _ b: Double) -> Double { map?.seconds(from: a, to: b) ?? (b - a) * 60 / ctx.tempo }
         for c in audioClips where c.end > from && c.start < end {
-            let length = (c.end - c.start) * spb
+            // Audio plays in seconds: under a tempo change the clip keeps its speed, and
+            // each sample moves on by 1/sr wherever the beat is.
+            let length = secs(c.start, c.end)
+            let t0 = secs(c.start, from)
             let d = c.data, rate = d.sampleRate, ptr = d.samples
             for i in 0..<n {
                 let beat = from + Double(i) * bps
                 guard beat >= c.start && beat < c.end else { continue }
-                let t = (beat - c.start) * spb
+                let t = t0 + Double(i) / ctx.sampleRate
                 let pos = (t + c.offset) * rate
                 guard pos >= 0 else { continue }
                 let k = Int(pos)
                 guard k < d.count else { break }
                 let f = Float(pos - Double(k))
                 var s = ptr[k] + (ptr[k + 1] - ptr[k]) * f
-                let edge = min(t, (c.end - beat) * spb)
-                if edge < fade { s *= Float(edge / fade) }
+                let left = length - t
+                let edge = min(t, left)
+                if edge < fade { s *= Float(max(0, edge) / fade) }
                 // Clip gain and fades (equal-power curves).
                 s *= c.gain
                 if t < c.fadeIn { s *= Float(sin(Double.pi / 2 * t / c.fadeIn)) }
-                let left = length - t
                 if left < c.fadeOut { s *= Float(sin(Double.pi / 2 * max(0, left) / c.fadeOut)) }
                 mixL[i] += s; mixR[i] += s
             }
