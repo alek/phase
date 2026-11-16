@@ -28,6 +28,10 @@ final class TrackProcessor {
     var audible = true
     /// Notes currently held on the MIDI target: (tag, pitch).
     var midiHeld: [(tag: Int, pitch: Int)] = []
+    /// The instrument plugin when the patch's engine is `.external`, and the notes it holds.
+    var instrument: NativeInstance?
+    var pluginHeld: [(tag: Int, pitch: Int)] = []
+    var tempo = 120.0
 
     let mixL = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
     let mixR = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
@@ -43,6 +47,7 @@ final class TrackProcessor {
         pendingOffs.reserveCapacity(256)
         monoStack.reserveCapacity(32)
         midiHeld.reserveCapacity(128)
+        pluginHeld.reserveCapacity(128)
     }
 
     deinit { mixL.deallocate(); mixR.deallocate() }
@@ -58,6 +63,8 @@ final class TrackProcessor {
         audible = t.audible
         if !playInternal { for v in voices { v.release(engine: patch.engine) } }
         patch = t.patch
+        tempo = ctx.tempo
+        loadInstrument(ctx: ctx)
         events = t.events
         audioClips = t.audioClips
         seek(beat)
@@ -75,6 +82,22 @@ final class TrackProcessor {
             next.append((slot.id, slot.kind, slot.enabled, proc))
         }
         effects = next
+    }
+
+    /// Makes, keeps or drops the instrument plugin for the patch, and sends it its params.
+    /// A missing plugin is silent.
+    private func loadInstrument(ctx: RenderContext) {
+        guard patch.engine == .external, let ext = patch.external,
+              let plugin = NativePlugins.shared.plugin(id: ext.plugin), plugin.kind == .instrument else {
+            instrument = nil
+            pluginHeld.removeAll(keepingCapacity: true)
+            return
+        }
+        if instrument?.plugin !== plugin {
+            instrument = plugin.makeInstance(sampleRate: ctx.sampleRate)
+            pluginHeld.removeAll(keepingCapacity: true)
+        }
+        instrument?.apply(ext.params)
     }
 
     func seek(_ beat: Double) {
@@ -125,6 +148,12 @@ final class TrackProcessor {
         }
         if !playInternal { return tag }
 
+        if patch.engine == .external {
+            instrument?.noteOn(pitch, velocity)
+            if instrument != nil { pluginHeld.append((tag, pitch)) }
+            return tag
+        }
+
         if patch.engine != .drums && patch.voice.mode != .poly {
             let v = voices[0]
             let legato = patch.voice.mode == .legato && v.active && !v.released && !monoStack.isEmpty
@@ -165,6 +194,14 @@ final class TrackProcessor {
             if let target = midiTarget { midiSender?.noteOff(target, pitch: midiHeld[i].pitch) }
             midiHeld.remove(at: i)
         }
+        if let i = pluginHeld.firstIndex(where: { $0.tag == tag }) {
+            let pitch = pluginHeld[i].pitch
+            pluginHeld.remove(at: i)
+            // The plugin releases a pitch as a whole: only when no other note holds it.
+            if !pluginHeld.contains(where: { $0.pitch == pitch }) { instrument?.noteOff(pitch) }
+            return
+        }
+        if patch.engine == .external { return }
         if patch.engine != .drums && patch.voice.mode != .poly {
             guard let idx = monoStack.firstIndex(where: { $0.tag == tag }) else { return }
             let wasTop = idx == monoStack.count - 1
@@ -183,6 +220,11 @@ final class TrackProcessor {
 
     func noteOff(pitch: Int) {
         for h in midiHeld where h.pitch == pitch { noteOff(tag: h.tag) }
+        if patch.engine == .external {
+            pluginHeld.removeAll { $0.pitch == pitch }
+            instrument?.noteOff(pitch)
+            return
+        }
         if patch.engine != .drums && patch.voice.mode != .poly {
             for e in monoStack where e.pitch == pitch { noteOff(tag: e.tag) }
             return
@@ -239,6 +281,8 @@ final class TrackProcessor {
         pendingOffs.removeAll(keepingCapacity: true)
         monoStack.removeAll(keepingCapacity: true)
         for v in voices { v.release(engine: patch.engine) }
+        pluginHeld.removeAll(keepingCapacity: true)
+        instrument?.allNotesOff()
     }
 
     /// Renders voices, audio clips (when `audioBeat`, the transport position at the block start,
@@ -247,6 +291,10 @@ final class TrackProcessor {
         for i in 0..<n { mixL[i] = 0; mixR[i] = 0 }
         for v in voices where v.active {
             v.render(n, patch: patch, ctx: ctx, outL: mixL, outR: mixR)
+        }
+        if let inst = instrument {
+            inst.transport(tempo: tempo, beat: audioBeat)
+            inst.process(mixL, mixR, n)
         }
         if let b = audioBeat, !audioClips.isEmpty { renderAudio(n, from: b, ctx: ctx) }
         runEffects(effects, mixL, mixR, n, beat: audioBeat)

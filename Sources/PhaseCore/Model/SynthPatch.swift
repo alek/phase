@@ -4,6 +4,8 @@ import Foundation
 /// shared voice section (filter, envelopes, LFOs, modulation matrix).
 public enum EngineKind: String, Codable, CaseIterable, Sendable {
     case analog, wavetable, fm, additive, pluck, modal, drums
+    /// A native instrument plugin (`SynthPatch.external`); the shared voice section doesn't apply.
+    case external
 
     public var label: String {
         switch self {
@@ -14,6 +16,7 @@ public enum EngineKind: String, Codable, CaseIterable, Sendable {
         case .pluck: return "Pluck"
         case .modal: return "Modal"
         case .drums: return "Drums"
+        case .external: return "Plugin"
         }
     }
 
@@ -26,6 +29,7 @@ public enum EngineKind: String, Codable, CaseIterable, Sendable {
         case .pluck: return "Karplus-Strong physical model of a plucked string (brightness, damping, decay, pick position)."
         case .modal: return "Modal resonator bank for struck, bowed or scraped objects: bar (marimba), bell, glass, membrane, string, tube, piano, prepared piano, plate (sheet metal), pipe (steel), anvil."
         case .drums: return "Synthesized drum kit mapped to General MIDI notes (36 kick, 38 snare, 39 clap, 42 closed hat, 46 open hat, toms, crash, ride, cowbell)."
+        case .external: return "A native instrument plugin (.phaseplugin, see list_plugins). Pick it with plugin; its params are set as plugin.<id>."
         }
     }
 }
@@ -264,6 +268,18 @@ public struct SynthPatch: Codable, Equatable, Sendable {
     public var lfo2 = LFOParams(shape: .triangle, rate: 0.3)
     public var mod: [ModSlot] = Array(repeating: ModSlot(), count: SynthPatch.modSlotCount)
     public var voice = VoiceParams()
+    /// The instrument plugin when `engine` is `.external`.
+    public var external: ExternalInstrument?
 
     public init() {}
+}
+
+/// A native instrument plugin on a track: which one, and its parameter values by param id.
+public struct ExternalInstrument: Codable, Equatable, Sendable {
+    public var plugin: String
+    public var params: [String: Double]
+
+    public init(plugin: String, params: [String: Double] = [:]) {
+        self.plugin = plugin; self.params = params
+    }
 }

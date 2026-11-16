@@ -37,7 +37,7 @@ struct EditorPane: View {
                     Text(String(format: "%02d", i + 1)).font(Theme.value(12)).foregroundStyle(Theme.ink3)
                     Circle().fill(Theme.track(t.colorIndex)).frame(width: 8, height: 8)
                     Text(t.name).font(Theme.title(13)).foregroundStyle(Theme.ink)
-                    Text(t.isAudio ? "audio" : t.patch.engine.rawValue).font(Theme.label(12)).foregroundStyle(Theme.ink2)
+                    Text(t.isAudio ? "audio" : t.patch.instrumentName).font(Theme.label(12)).foregroundStyle(Theme.ink2)
                     if let key = t.key {
                         Text(key).font(Theme.label(12)).foregroundStyle(Theme.ink2).lineLimit(1)
                             .padding(.horizontal, 8).frame(height: 20)

@@ -30,6 +30,7 @@ func makeEffect(_ kind: EffectKind, sr: Double) -> EffectProcessor {
     case .clipper: return ClipperFX(sr: sr)
     case .utility: return UtilityFX(sr: sr)
     case .glitch: return GlitchFX(sr: sr)
+    case .native: return NativeFX()
     }
 }
 

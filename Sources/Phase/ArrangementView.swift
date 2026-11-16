@@ -373,7 +373,7 @@ struct TrackHeader: View {
                         .labelMenuStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                         .help(connected ? "MIDI out: \(route.device), channel \(route.channel). Click to change the channel." : "\(route.device) is not connected")
                     } else {
-                        Text(track.patch.engine.rawValue).font(Theme.label(11)).foregroundStyle(Theme.ink2)
+                        Text(track.patch.instrumentName).font(Theme.label(11)).foregroundStyle(Theme.ink2)
                     }
                     if !compact, let bus = track.output.flatMap({ id in studio.project.busList.first { $0.id == id } }) {
                         Text("→ \(bus.name)").font(Theme.label(11)).foregroundStyle(Theme.ink2).lineLimit(1)

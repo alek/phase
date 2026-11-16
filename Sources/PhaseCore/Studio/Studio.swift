@@ -74,6 +74,8 @@ public final class Studio: ObservableObject {
 
     public init(audio: Bool = true, midi: Bool? = nil, project: Project? = nil) {
         WavetableBank.warmUp()
+        // Find native plugins before the engine meets a project that uses them.
+        _ = NativePlugins.shared.plugins
         if audio {
             let h = AudioHost()
             host = h
@@ -158,6 +160,12 @@ public final class Studio: ObservableObject {
         project = next
         lastCoalesce = nil
         validateSelection()
+        sync()
+    }
+
+    /// Sends the project to the engine again, e.g. after native plugins reload.
+    public func refreshEngine() {
+        objectWillChange.send()
         sync()
     }
 
@@ -468,6 +476,8 @@ public final class Studio: ObservableObject {
 
     /// Applies preset, then engine switch, then individual params (in that order).
     public func setSynth(_ index: Int, engine: EngineKind? = nil, preset: String? = nil, params: [String: Any] = [:], coalesce: String? = nil) throws {
+        // Instrument plugin params (plugin.<id>) go to the plugin.
+        let (params, pluginParams) = Self.splitPluginParams(params)
         var patch = project.tracks[index].patch
         if let preset {
             guard let pr = Presets.named(preset) else {
@@ -476,14 +486,26 @@ public final class Studio: ObservableObject {
             patch = pr.patch
         }
         if let engine { patch.engine = engine }
+        if patch.engine == .external && patch.external == nil {
+            throw StudioError("Pick the instrument plugin to play (plugin), from list_plugins.")
+        }
         if !params.isEmpty { patch = try patch.applying(params) }
+        if !pluginParams.isEmpty {
+            guard patch.engine == .external, let ext = patch.external else {
+                throw StudioError("plugin.* params set an instrument plugin's parameters; this track doesn't play one.")
+            }
+            guard let plugin = NativePlugins.shared.plugin(id: ext.plugin) else {
+                throw StudioError("The instrument plugin '\(ext.plugin)' isn't installed.")
+            }
+            patch.external!.params = try plugin.merge(ext.params, changes: pluginParams)
+        }
         mutate(coalesce: coalesce) { $0.tracks[index].patch = patch }
     }
 
     // MARK: Effects
 
     /// nil track index = master bus.
-    private func withEffects<T>(_ target: EffectTarget, coalesce: String? = nil, _ body: (inout [EffectSlot], inout Project) throws -> T) rethrows -> T {
+    func withEffects<T>(_ target: EffectTarget, coalesce: String? = nil, _ body: (inout [EffectSlot], inout Project) throws -> T) rethrows -> T {
         try mutate(coalesce: coalesce) { p in
             switch target {
             case .track(let t):
@@ -607,7 +629,9 @@ public final class Studio: ObservableObject {
     public func updateEffect(_ target: EffectTarget, index: Int, params: [String: Any] = [:], enabled: Bool? = nil, coalesce: String? = nil) throws {
         let current = effects(of: target)[index]
         if current.kind == .plugin, !params.isEmpty { try setPluginParameters(slot: current.id, params) }
-        let merged = current.kind == .plugin ? current.params : try EffectCatalog.merge(current.kind, base: current.params, changes: params)
+        let merged = current.kind == .plugin ? current.params
+            : current.kind == .native ? try mergeNativeEffect(current, params)
+            : try EffectCatalog.merge(current.kind, base: current.params, changes: params)
         withEffects(target, coalesce: coalesce) { fx, _ in
             fx[index].params = merged
             if let enabled { fx[index].enabled = enabled }

@@ -52,6 +52,8 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
     case glitch
     /// An Audio Unit effect installed on the Mac (`EffectSlot.plugin`).
     case plugin
+    /// A native Phase plugin (.phaseplugin, `EffectSlot.native`); params are keyed by its param ids.
+    case native
 }
 
 /// An Audio Unit effect in a chain: which component, and its saved settings.
@@ -78,18 +80,24 @@ public struct EffectSlot: Codable, Equatable, Identifiable, Sendable {
     public var params: [String: Double]
     /// Set when `kind` is `.plugin`.
     public var plugin: PluginRef?
+    /// Plugin id when `kind` is `.native`.
+    public var native: String?
 
-    public init(id: String, kind: EffectKind, enabled: Bool = true, params: [String: Double]? = nil, plugin: PluginRef? = nil) {
+    public init(id: String, kind: EffectKind, enabled: Bool = true, params: [String: Double]? = nil, plugin: PluginRef? = nil, native: String? = nil) {
         self.id = id; self.kind = kind; self.enabled = enabled
         self.params = params ?? EffectCatalog.defaults(kind)
         self.plugin = plugin
+        self.native = native
     }
 
     /// What the chain shows: the plugin's name, or the effect kind.
-    public var title: String { plugin?.name ?? EffectCatalog.title(kind) }
+    public var title: String {
+        if kind == .native, let id = native { return NativePlugins.shared.plugin(id: id)?.name ?? id }
+        return plugin?.name ?? EffectCatalog.title(kind)
+    }
 
     public func value(_ name: String) -> Double {
-        params[name] ?? EffectCatalog.spec(kind, name)?.defaultValue ?? 0
+        params[name] ?? EffectCatalog.specs(for: self).first { $0.name == name }?.defaultValue ?? 0
     }
 }
 
