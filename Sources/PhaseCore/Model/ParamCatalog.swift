@@ -328,6 +328,7 @@ public enum EffectCatalog {
         case .utility: return "Gain, balance, polarity flip, mono and DC filter"
         case .glitch: return "Beat-synced glitcher: stutter, reverse, tape stop, pitch, scatter, freeze, chop, crush, filter, dropout"
         case .plugin: return "An Audio Unit effect installed on this Mac (add_plugin, plugin_params)"
+        case .native: return "A native Phase plugin (.phaseplugin) from list_plugins; pass plugin with its id or name"
         }
     }
 
@@ -450,9 +451,15 @@ public enum EffectCatalog {
                     p("seed", "Seed", 0, 999, 1, "", "Change for a different pattern; the same seed repeats exactly"),
                     p("xfade", "Xfade", 0.5, 30, 3, "ms", log: true, "Crossfade in and out of each glitch"),
                     p("mix", "Mix", 0, 1, 1), p("output", "Output", -18, 6, 0, "dB")]
-        case .plugin:
+        case .plugin, .native:
             return [] // its own parameters, through the plugin
         }
+    }
+
+    /// A slot's parameters: the kind's, or a native plugin's own.
+    public static func specs(for slot: EffectSlot) -> [EffectParamSpec] {
+        guard slot.kind == .native else { return specs(slot.kind) }
+        return slot.native.flatMap { NativePlugins.shared.plugin(id: $0) }?.params.map(\.effectSpec) ?? []
     }
 
     public static func spec(_ kind: EffectKind, _ name: String) -> EffectParamSpec? {

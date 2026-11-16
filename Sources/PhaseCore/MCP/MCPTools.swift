@@ -99,6 +99,9 @@ public final class MCPTools {
     Buses: add_bus / route_track send tracks into a submix with its own chain (add_effect target = the bus name). glitch_submix glitches \
     a group of tracks together (stutter, reverse, tape stop, scatter, freeze, chop, crush, filter sweeps; beat-synced and seeded) while \
     the rest stays clean.
+    Native Phase plugins (.phaseplugin, built with the SDK in sdk/): list_plugins shows them with their params under native. \
+    Effects go in with add_effect kind native + plugin; instruments with add_track or set_synth plugin, their params as \
+    set_synth params plugin.<id>. reload_plugins picks up new or rebuilt ones.
     Every edit is undoable (history tool).
     """
 
@@ -170,7 +173,28 @@ public final class MCPTools {
             d["manufacturer"] = p.manufacturer
             d["status"] = studio.plugins.failures[e.id].map { "failed: \($0)" } ?? (studio.plugins.renders[e.id] != nil ? "loaded" : "loading")
         }
+        if e.kind == .native, let id = e.native {
+            let p = NativePlugins.shared.plugin(id: id)
+            d["plugin"] = id
+            d["name"] = p?.name ?? id
+            d["status"] = p == nil ? "missing: not installed, audio passes through" : "loaded"
+        }
         return d
+    }
+
+    /// A native plugin: what it is and its parameters.
+    func nativeJSON(_ p: NativePlugin) -> JSONDict {
+        ["id": p.id, "name": p.name, "kind": p.kind.rawValue, "vendor": p.vendor, "version": p.version, "description": p.summary,
+         "path": p.path,
+         "params": p.params.map { q -> JSONDict in
+             var d: JSONDict = ["id": q.id, "name": q.name, "min": q.min, "max": q.max, "default": q.defaultValue]
+             if !q.unit.isEmpty { d["unit"] = q.unit }
+             if q.step > 0 { d["step"] = q.step }
+             if q.log { d["log"] = true }
+             if !q.labels.isEmpty { d["choices"] = q.labels }
+             if !q.help.isEmpty { d["help"] = q.help }
+             return d
+         }]
     }
 
     func noteJSON(_ n: Note) -> JSONDict {
@@ -210,7 +234,10 @@ public final class MCPTools {
          "audio_input_device": t.isAudio ? (studio.recorder.inputDevice(of: t)?.name ?? NSNull()) as Any : NSNull(), "midi_in_channel": t.midiInChannel ?? NSNull(),
          "armed": studio.recorder.isArmed(t.id), "key": t.key ?? NSNull(), "about": t.about ?? NSNull(), "chart": t.chart.map(chartJSON) ?? NSNull(),
          "detected_keys": HarmonicSpace.keys(of: t).map { "\($0.scale.spelledName) (\(Int(($0.fit * 100).rounded()))% of notes)" },
-         "output": t.output.flatMap { id in studio.project.busList.first { $0.id == id }.map { "bus \($0.name) (\($0.id))" } } ?? "master"]
+         "output": t.output.flatMap { id in studio.project.busList.first { $0.id == id }.map { "bus \($0.name) (\($0.id))" } } ?? "master",
+         "instrument_plugin": t.patch.engine == .external ? t.patch.external.map { e -> JSONDict in
+             ["plugin": e.plugin, "installed": NativePlugins.shared.plugin(id: e.plugin) != nil, "params": e.params.mapValues(r4)]
+         } ?? NSNull() : NSNull()]
     }
 
     func busJSON(_ b: Bus) -> JSONDict {
@@ -437,14 +464,17 @@ public final class MCPTools {
              O(["name": S("Track name (defaults to preset or engine name)"), "preset": S("Factory preset name, e.g. \"Acid Bass\", \"808 Kit\", \"FM E-Piano\""),
                 "engine": E(EngineKind.allCases.map(\.rawValue), "Synth engine (ignored if it matches the preset's)"),
                 "volume_db": N("Fader level, -60..+6 (default -6)"), "pan": N("-1 left .. 1 right"),
+                "plugin": S("Play a native instrument plugin (id or name, from list_plugins) instead of a built-in engine"),
                 "key": S("Key or scale(s) the part will be in, e.g. \"A minor\" or \"D dorian → F lydian\""),
                 "about": S("A few short lines for the track's About page: why this key, how it relates to the other tracks' harmony, and the part's role. Plain text; lines starting with \"- \" become bullets.")])) { a in
             let engine = try a.str("engine").map { e -> EngineKind in
                 guard let k = EngineKind(rawValue: e.lowercased()) else { throw StudioError("Unknown engine '\(e)'.") }
                 return k
             }
-            let id = try s.addTrack(name: a.str("name"), engine: engine, preset: a.str("preset"))
+            let instrument = try a.str("plugin").map { try s.findNativePlugin($0, kind: .instrument) }
+            let id = try s.addTrack(name: a.str("name") ?? instrument?.name, engine: instrument == nil ? engine : nil, preset: a.str("preset"))
             let i = try s.trackIndex(id)
+            if let instrument { try s.setInstrument(i, plugin: instrument) }
             if a["volume_db"] != nil || a["pan"] != nil || a["key"] != nil || a["about"] != nil {
                 s.updateTrack(i) { t in
                     if let v = a.num("volume_db") { t.volumeDb = clampD(v, -60, 6) }
@@ -674,8 +704,10 @@ public final class MCPTools {
             Call describe_synth for every path and range.
             """,
              O(["track": trackRef, "preset": S("Load a factory preset first"), "engine": E(EngineKind.allCases.map(\.rawValue), "Switch engine"),
+                "plugin": S("Play a native instrument plugin (id or name, from list_plugins); its params are then plugin.<param id>"),
                 "params": ["type": "object", "description": "Parameter path → value", "additionalProperties": true]], ["track"])) { a in
             let i = try s.trackIndex(a["track"])
+            if let q = a.str("plugin") { try s.setInstrument(i, plugin: try s.findNativePlugin(q, kind: .instrument)) }
             let engine = try a.str("engine").map { e -> EngineKind in
                 guard let k = EngineKind(rawValue: e.lowercased()) else { throw StudioError("Unknown engine '\(e)'.") }
                 return k
@@ -684,29 +716,58 @@ public final class MCPTools {
             try s.setSynth(i, engine: engine, preset: a.str("preset"), params: params)
             let patch = s.project.tracks[i].patch
             var applied: JSONDict = [:]
-            for (path, _) in SynthPatch.flatten(params) { applied[path] = patch.value(at: path) ?? NSNull() }
+            for (path, _) in SynthPatch.flatten(params) {
+                applied[path] = path.hasPrefix("plugin.") ? patch.external?.params[String(path.dropFirst(7))].map(r4) ?? NSNull() : patch.value(at: path) ?? NSNull()
+            }
             return ["track": s.project.tracks[i].id, "engine": patch.engine.rawValue, "applied": applied] as JSONDict
         }
 
         // ---- Effects
-        tool("add_effect", "Insert an effect on a track or the master bus. Kinds: \(EffectKind.allCases.map(\.rawValue).joined(separator: ", ")). See describe_synth for each kind's params.",
+        tool("add_effect", "Insert an effect on a track or the master bus. Kinds: \(EffectKind.allCases.map(\.rawValue).joined(separator: ", ")). See describe_synth for each kind's params. For a native Phase plugin, kind \"native\" and plugin (from list_plugins); its params are its own param ids.",
              O(["target": targetRef, "kind": E(EffectKind.allCases.map(\.rawValue), "Effect type"),
+                "plugin": S("With kind native: the plugin's id or name"),
                 "params": ["type": "object", "description": "Effect params, e.g. {\"mix\": 0.3, \"size\": 0.8}", "additionalProperties": true],
                 "position": I("Insert position in the chain (default: end)")], ["target", "kind"])) { a in
             let target = try self.effectTarget(a["target"])
             guard let kindStr = a.str("kind"), let kind = EffectKind(rawValue: kindStr.lowercased()) else {
                 throw StudioError("kind must be one of: \(EffectKind.allCases.map(\.rawValue).joined(separator: ", ")).")
             }
-            let id = try s.addEffect(target, kind: kind, params: a["params"] as? JSONDict ?? [:], position: a.int("position"))
+            if kind == .plugin { throw StudioError("Audio Units go in with add_plugin.") }
+            let id: String
+            if kind == .native {
+                guard let q = a.str("plugin") else { throw StudioError("Say which plugin (its id or name, from list_plugins).") }
+                id = try s.addNativeEffect(target, plugin: try s.findNativePlugin(q, kind: .effect),
+                                           params: a["params"] as? JSONDict ?? [:], position: a.int("position"))
+            } else {
+                id = try s.addEffect(target, kind: kind, params: a["params"] as? JSONDict ?? [:], position: a.int("position"))
+            }
             let fx = s.effects(of: target)
             return ["effect_id": id, "chain": fx.map(self.effectJSON)] as JSONDict
         }
 
-        tool("list_plugins", "List the Audio Unit effects installed on this Mac (name and manufacturer), for add_plugin.",
+        tool("list_plugins", """
+            List plugins: Audio Unit effects installed on this Mac (name and manufacturer, for add_plugin), and native Phase plugins \
+            (.phaseplugin: effects for add_effect kind native, instruments for add_track/set_synth plugin) with their parameters, \
+            plus native libraries that failed to load and why.
+            """,
              O(["filter": S("Only names or manufacturers containing this")]), readOnly: true) { a in
             let q = a.str("filter")?.lowercased()
             let all = PluginHost.available().filter { q == nil || "\($0.manufacturer) \($0.name)".lowercased().contains(q!) }
-            return ["plugins": all.map { ["name": $0.name, "manufacturer": $0.manufacturer] as JSONDict }, "count": all.count] as JSONDict
+            let native = NativePlugins.shared.plugins.filter { q == nil || "\($0.vendor) \($0.name) \($0.id)".lowercased().contains(q!) }
+            return ["plugins": all.map { ["name": $0.name, "manufacturer": $0.manufacturer] as JSONDict }, "count": all.count,
+                    "native": native.map(self.nativeJSON),
+                    "native_errors": NativePlugins.shared.errors.map { ["path": $0.path, "error": $0.message] as JSONDict },
+                    "native_folders": NativePlugins.searchPaths.map(\.path)] as JSONDict
+        }
+
+        tool("reload_plugins", """
+            Rescan the native plugin folders for new, removed and rebuilt .phaseplugin libraries. Rebuilt ones load from a fresh copy, and \
+            effects and instruments using them switch to the new code. Returns what is installed and any load errors.
+            """, O([:])) { _ in
+            NativePlugins.shared.reload()
+            await MainActor.run { s.refreshEngine() }
+            return ["native": NativePlugins.shared.plugins.map(self.nativeJSON),
+                    "native_errors": NativePlugins.shared.errors.map { ["path": $0.path, "error": $0.message] as JSONDict }] as JSONDict
         }
 
         tool("add_plugin", "Insert an Audio Unit effect (from list_plugins) on a track or the master bus. It loads in the background; plugin_params lists its parameters once loaded, and update_effect params set them by name or identifier. Its settings are saved with the project.",
@@ -1302,6 +1363,15 @@ public final class MCPTools {
             out += "- \(k.rawValue): \(EffectCatalog.summary(k)). Params: "
             out += EffectCatalog.specs(k).map { "\($0.name) \(fmt($0.min))..\(fmt($0.max))\($0.unit.isEmpty ? "" : " \($0.unit)") (default \(fmt($0.defaultValue)))\($0.help.isEmpty ? "" : " [\($0.help)]")" }.joined(separator: "; ")
             out += "\n"
+        }
+        let natives = NativePlugins.shared.plugins
+        if !natives.isEmpty {
+            out += "\n## Native Phase plugins (effects: add_effect kind native; instruments: set_synth plugin, params plugin.<id>)\n"
+            for p in natives {
+                out += "- \(p.name) (\(p.id), \(p.kind.rawValue))\(p.summary.isEmpty ? "" : ": \(p.summary)"). Params: "
+                out += p.params.map(\.effectSpec).map { "\($0.name) \(fmt($0.min))..\(fmt($0.max))\($0.unit.isEmpty ? "" : " \($0.unit)") (default \(fmt($0.defaultValue)))\($0.help.isEmpty ? "" : " [\($0.help)]")" }.joined(separator: "; ")
+                out += "\n"
+            }
         }
         out += "\n## Presets\n"
         for (cat, list) in Dictionary(grouping: Presets.all, by: \.category).sorted(by: { $0.key < $1.key }) {

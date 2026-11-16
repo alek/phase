@@ -75,6 +75,7 @@ final class Voice {
         case .pluck: pluck.start(freq: freq, velocity: velocity, sr: sr)
         case .modal: modal.start(freq: freq, velocity: velocity, p: patch.modal, sr: sr)
         case .drums: drum.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr)
+        case .external: break // played by the plugin, not voices
         }
     }
 
@@ -177,6 +178,7 @@ final class Voice {
         case .pluck: pluck.render(n, freq: freq, p: patch.pluck, sr: sr, bufL, bufR)
         case .modal: modal.render(n, freq: freq, sr: sr, held: !released, bufL, bufR)
         case .drums: alive = drum.render(n, p: patch.drums, sr: sr, bufL, bufR)
+        case .external: alive = false
         }
 
         // Filter

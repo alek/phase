@@ -17,7 +17,9 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", .upToNextMinor(from: "1.20.0")),
     ],
     targets: [
-        .target(name: "PhaseCore"),
+        // The native plugin interface (sdk/include/phase_plugin.h) as a Swift module.
+        .target(name: "PhasePluginABI"),
+        .target(name: "PhaseCore", dependencies: ["PhasePluginABI"]),
         .executableTarget(name: "Phase", dependencies: ["PhaseCore", .product(name: "SwiftTerm", package: "SwiftTerm")]),
         .executableTarget(name: "phase-mcp"),
         .testTarget(name: "PhaseCoreTests", dependencies: ["PhaseCore"]),

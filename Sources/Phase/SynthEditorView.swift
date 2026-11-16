@@ -37,9 +37,11 @@ struct SynthPanel: View {
         let color = Theme.track(track.colorIndex)
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Segmented(items: EngineKind.allCases, selection: patch.engine, title: { $0.rawValue }, help: { $0.summary }) { e in
+                // Instrument plugins are picked from their own menu.
+                Segmented(items: EngineKind.allCases.filter { $0 != .external }, selection: patch.engine, title: { $0.rawValue }, help: { $0.summary }) { e in
                     try? studio.setSynth(index, engine: e)
                 }
+                .fixedSize()
                 Menu {
                     let groups = Dictionary(grouping: Presets.all, by: \.category).sorted { $0.key < $1.key }
                     ForEach(groups, id: \.key) { cat, list in
@@ -60,6 +62,7 @@ struct SynthPanel: View {
                     .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                InstrumentPluginMenu(index: index)
                 Spacer()
                 Text(patch.engine.summary).font(Theme.label(11)).foregroundStyle(Theme.ink3).lineLimit(1)
             }
@@ -74,7 +77,10 @@ struct SynthPanel: View {
 
             ScrollView(.vertical) {
                 FlowStack(spacing: 10) {
-                    ForEach(SynthCatalog.sections(for: patch.engine), id: \.self) { section in
+                    if patch.engine == .external {
+                        InstrumentPluginPanel(index: index, track: track, color: color)
+                    }
+                    ForEach(patch.engine == .external ? [] : SynthCatalog.sections(for: patch.engine), id: \.self) { section in
                         let params = SynthCatalog.params.filter { $0.section == section && ($0.engine == nil || $0.engine == patch.engine) }
                         let sectionColor = Theme.sectionColor(section, isEngine: params.first?.engine != nil)
                         PanelSection(title: section, accent: sectionColor) {

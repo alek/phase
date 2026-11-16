@@ -281,6 +281,7 @@ struct AddEffectMenuItems: View {
                 }
             }
         }
+        NativeEffectMenu(target: target)
         PluginMenu(target: target)
     }
 }
@@ -417,9 +418,12 @@ struct EffectCard: View {
             if slot.kind == .plugin {
                 PluginBody(slot: slot)
             }
+            if slot.kind == .native {
+                NativeEffectBody(slot: slot)
+            }
             // Balanced rows of at most five knobs, fewer when the card is narrow, so big
             // processors (EQ, multiband) wrap instead of spilling out of the card.
-            let specs = EffectCatalog.specs(slot.kind)
+            let specs = EffectCatalog.specs(for: slot)
             KnobRows(spacing: 4, rowSpacing: 8) {
                 ForEach(specs, id: \.name) { spec in
                     Knob(label: spec.label, value: slot.value(spec.name), mapping: ValueMapping(min: spec.min, max: spec.max, log: spec.log),
@@ -453,7 +457,7 @@ func effectColor(_ k: EffectKind) -> Color {
     case .eq, .parametric, .exciter, .autofilter, .width: return Theme.green
     case .drive, .bitcrush, .tape, .compressor, .glue, .multiband, .deesser, .transient, .gate, .clipper, .limiter: return Theme.orange
     case .utility: return Theme.ink2
-    case .plugin, .glitch: return Theme.accent
+    case .plugin, .glitch, .native: return Theme.accent
     }
 }
 

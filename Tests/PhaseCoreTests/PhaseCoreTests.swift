@@ -27,7 +27,8 @@ final class DSPTests: XCTestCase {
     }
 
     func testEveryEngineMakesSound() {
-        for engine in EngineKind.allCases {
+        // Plugin instruments (.external) are covered by NativePluginTests.
+        for engine in EngineKind.allCases where engine != .external {
             var patch = Presets.all.first { $0.patch.engine == engine }!.patch
             patch.engine = engine
             let pitch = engine == .drums ? 36 : 60
