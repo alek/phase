@@ -34,8 +34,15 @@ func barStride(ppb: Double, beatsPerBar: Double, minPoints: Double) -> Double {
 
 struct ArrangementView: View {
     @EnvironmentObject var studio: Studio
-    @AppStorage("arrangeZoom") private var ppb: Double = 22
+    @AppStorage("arrangeZoom") private var storedPPB: Double = 22
+    /// Dev aid: PHASE_ZOOM=<points per beat> starts at that zoom without saving it.
+    @State private var testZoom = ProcessInfo.processInfo.environment["PHASE_ZOOM"].flatMap(Double.init)
+    private var ppb: Double {
+        get { testZoom ?? storedPPB }
+        nonmutating set { testZoom = nil; storedPPB = newValue }
+    }
     @AppStorage("arrangeRowHeight") private var rowHeight: Double = defaultRowHeight
+    @AppStorage("arrangeMode") private var mode = ArrangeMode.timeline.rawValue
     @State private var laneWidth: Double = 800
     @State private var pinchStart: Double?
     /// How far the track list is scrolled down; the ruler and column header stay pinned by it.
@@ -61,6 +68,13 @@ struct ArrangementView: View {
         let bpb = Double(p.beatsPerBar)
         // Content always reaches at least the right edge of the window, whatever the zoom.
         let totalBeats = ceil(max(64, p.songEnd + bpb * 4, p.loopEnd + bpb * 2, laneWidth / ppb) / bpb) * bpb
+        // In score mode pitched tracks are staves, and bar 1 moves right to make room for clefs.
+        // Dev aid: PHASE_ARRANGE=score|timeline overrides the saved choice without saving it.
+        let score = (ProcessInfo.processInfo.environment["PHASE_ARRANGE"] ?? mode) == ArrangeMode.score.rawValue
+        let g = ScoreMetrics.gap(rowHeight: rowHeight)
+        let inset = score ? ScoreMetrics.inset(for: p.tracks, g: g) : 0
+        let staves = score ? Dictionary(uniqueKeysWithValues: p.tracks.filter(ScoreMetrics.pitched).map { ($0.id, Notation.staves(for: $0)) }) : [:]
+        let heights = p.tracks.map { t in staves[t.id].map { ScoreMetrics(g: g, staves: $0).height } ?? CGFloat(rowHeight) }
 
         VStack(spacing: 0) {
             if p.tracks.isEmpty {
@@ -94,7 +108,8 @@ struct ArrangementView: View {
                                 Ruler(ppb: ppb, totalBeats: totalBeats)
                                 PlayheadMarker(ppb: ppb)
                             }
-                            .frame(width: totalBeats * ppb, height: rulerHeight, alignment: .leading)
+                            .padding(.leading, inset)
+                            .frame(width: totalBeats * ppb + inset, height: rulerHeight, alignment: .leading)
                             .offset(x: -horizontal.x)
                         }
                         .clipped()
@@ -105,6 +120,7 @@ struct ArrangementView: View {
                         VStack(spacing: 0) {
                             ForEach(Array(p.tracks.enumerated()), id: \.element.id) { i, t in
                                 TrackHeader(track: t, index: i)
+                                    .environment(\.arrangeRowHeight, heights[i])
                             }
                             AddTrackRow()
                         }
@@ -114,14 +130,21 @@ struct ArrangementView: View {
                             ZStack(alignment: .topLeading) {
                                 VStack(spacing: 0) {
                                     ForEach(Array(p.tracks.enumerated()), id: \.element.id) { i, t in
-                                        TrackLane(track: t, index: i, ppb: ppb, totalBeats: totalBeats)
+                                        if let st = staves[t.id] {
+                                            ScoreLane(horizontal: horizontal, track: t, index: i, ppb: ppb, totalBeats: totalBeats,
+                                                      inset: inset, metrics: ScoreMetrics(g: g, staves: st))
+                                        } else {
+                                            TrackLane(track: t, index: i, ppb: ppb, totalBeats: totalBeats)
+                                                .padding(.leading, inset)
+                                        }
                                     }
                                 }
-                                Playhead(ppb: ppb, height: rowHeight * CGFloat(p.tracks.count))
+                                Playhead(ppb: ppb, height: heights.reduce(0, +))
+                                    .padding(.leading, inset)
                             }
-                            .frame(width: totalBeats * ppb, alignment: .leading)
+                            .frame(width: totalBeats * ppb + inset, alignment: .leading)
                             .background(HorizontalScroller(reveal: studio.reveal, ppb: ppb))
-                            .background(PlayheadFollower(ppb: ppb))
+                            .background(PlayheadFollower(ppb: ppb, inset: inset))
                             .background(ScrollWatcher(offset: horizontal))
                         }
                         .simultaneousGesture(
@@ -180,7 +203,8 @@ struct ColumnHeader: View {
         HStack(spacing: 0) {
             Text("N°").frame(width: 34, alignment: .leading)
             Text("track")
-            Spacer()
+            ArrangeModePicker().padding(.leading, 10)
+            Spacer(minLength: 6)
             if studio.anyMutedOrSoloed {
                 Button { studio.unmuteAll() } label: {
                     Text("Unmute all")
@@ -766,9 +790,10 @@ private struct PlayheadFollower: View {
     @EnvironmentObject var live: LiveState
     @AppStorage("followPlayhead") private var follow = true
     let ppb: Double
+    var inset: CGFloat = 0
 
     var body: some View {
-        FollowScroller(x: live.beat * ppb, active: follow && live.isPlaying)
+        FollowScroller(x: live.beat * ppb + inset, active: follow && live.isPlaying)
     }
 }
 

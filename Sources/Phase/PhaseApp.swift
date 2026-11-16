@@ -336,6 +336,7 @@ struct PhaseCommands: Commands {
             Button("Zoom Out") { NotificationCenter.default.post(name: .arrangeZoom, object: "out") }.keyboardShortcut("-")
             Button("Zoom to Fit Song") { NotificationCenter.default.post(name: .arrangeZoom, object: "fit") }.keyboardShortcut("0")
             FollowPlayheadToggle()
+            ScoreModeToggle()
             Divider()
             Picker("Appearance", selection: $appearance) {
                 Text("System").tag("system")
