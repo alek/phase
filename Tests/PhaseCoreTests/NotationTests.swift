@@ -23,7 +23,8 @@ final class NotationTests: XCTestCase {
         // E# sits on the E space, B# below its octave's C.
         let fs = HS.scale("F# major")!
         XCTAssertEqual(Notation.written(65, in: fs), Notation.Written(letter: 2, accidental: 1, octave: 4))
-        XCTAssertEqual(Notation.written(60, in: HS.scale("C# minor")!).octave, 4)
+        // In C# minor, C is the raised seventh: B#3.
+        XCTAssertEqual(Notation.written(60, in: HS.scale("C# minor")!), Notation.Written(letter: 6, accidental: 1, octave: 3))
     }
 
     func testKeySignatures() {

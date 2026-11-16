@@ -91,6 +91,7 @@ struct ArrangementView: View {
                         .overlay(alignment: .topLeading) {
                             SectionLane(ppb: ppb, height: sectionLaneHeight)
                                 .frame(width: totalBeats * ppb, height: sectionLaneHeight, alignment: .topLeading)
+                                .padding(.leading, inset)
                                 .offset(x: -horizontal.x)
                         }
                         .clipped()

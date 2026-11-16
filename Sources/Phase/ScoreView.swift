@@ -82,22 +82,57 @@ struct ScoreStaff {
     let beams: [[Int]]
     let beamOf: [Int: Int]
 
-    static func make(_ track: Track, beatsPerBar: Int, end: Double) -> (Notation.Staves, HarmonicSpace.Scale?, [ScoreStaff]) {
+    static func make(_ track: Track, form: ScoreForm, end: Double) -> (Notation.Staves, HarmonicSpace.Scale?, [ScoreStaff]) {
         let notes = Notation.sounding(track)
         let staves = Notation.staves(for: notes.map(\.pitch))
-        let scale = ScoreMetrics.scale(of: track)
+        let keys = form.keys(for: track, end: end)
+        let meter = form.meter
         let staffs = staves.clefs.map { clef -> ScoreStaff in
             let mine = staves == .grand ? notes.filter { ($0.pitch >= Notation.grandSplit) == (clef == .treble) } : notes
-            let events = Notation.events(mine, from: 0, to: end, beatsPerBar: beatsPerBar)
+            let events = Notation.events(mine, from: 0, to: end, meter: meter)
             let beams = Notation.beamGroups(events)
             var beamOf: [Int: Int] = [:]
             for (k, g) in beams.enumerated() { for i in g { beamOf[i] = k } }
             return ScoreStaff(clef: clef, events: events,
-                              accidentals: Notation.accidentals(events, scale: scale, beatsPerBar: beatsPerBar),
-                              positions: events.map { e in e.pitches.map { Notation.position(Notation.written($0, in: scale), clef: clef) } },
+                              accidentals: Notation.accidentals(events, meter: meter) { keys.scale(at: $0) },
+                              positions: events.map { e in e.pitches.map { Notation.position(Notation.written($0, in: keys.scale(at: e.start)), clef: clef) } },
                               beams: beams, beamOf: beamOf)
         }
-        return (staves, scale, staffs)
+        return (staves, keys.scale(at: 0), staffs)
+    }
+}
+
+/// What the score needs from the song's form: its meters and the sections' keys.
+struct ScoreForm: Equatable {
+    var beatsPerBar: Int
+    var beatUnit: Int
+    var sections: [SongSection]
+
+    init(_ p: Project) { beatsPerBar = p.beatsPerBar; beatUnit = p.beatUnit; sections = p.sectionList }
+
+    private func project(_ track: Track? = nil) -> Project {
+        var p = Project()
+        p.beatsPerBar = beatsPerBar; p.beatUnit = beatUnit; p.sections = sections
+        if let track { p.tracks = [track] }
+        return p
+    }
+
+    var meter: MeterMap { MeterMap(project()) }
+
+    /// The key of the track's staff along the song: the sections' keys, else the track's.
+    func keys(for track: Track, end: Double) -> ScoreKeys {
+        let p = project(track)
+        let fallback = ScoreMetrics.scale(of: track)
+        return ScoreKeys(regions: p.keyRegions(from: 0, to: max(end, 1) + 1e6, track: track).map { ($0.start, $0.scale ?? fallback) })
+    }
+}
+
+struct ScoreKeys {
+    let regions: [(start: Double, scale: HarmonicSpace.Scale?)]
+    func scale(at b: Double) -> HarmonicSpace.Scale? { regions.last { $0.start <= b + 1e-6 }?.scale ?? regions.first?.scale }
+    /// Where the key changes after the start, with the new key.
+    var changes: [(start: Double, scale: HarmonicSpace.Scale?)] {
+        Array(regions.dropFirst())
     }
 }
 
@@ -120,7 +155,7 @@ struct ScoreLane: View {
         let end = max(bar, ceil(max(p.songEnd, track.clips.map(\.end).max() ?? 0) / bar - 1e-9) * bar)
         // Redrawn when the view scrolls into another 1500 pt stretch, not on every scroll step.
         let chunk = Int(horizontal.x / 1500)
-        ScoreCanvas(track: track, ppb: ppb, beatsPerBar: p.beatsPerBar, beatUnit: p.beatUnit, end: end, totalBeats: totalBeats, inset: inset,
+        ScoreCanvas(track: track, ppb: ppb, form: ScoreForm(p), end: end, totalBeats: totalBeats, inset: inset,
                     metrics: metrics, selectedClip: studio.selectedClipID, chunk: chunk, dark: scheme == .dark)
             .equatable()
             .frame(width: totalBeats * ppb + inset, height: metrics.height)
@@ -129,7 +164,7 @@ struct ScoreLane: View {
             .overlay(alignment: .topLeading) {
                 // Once bar 1 scrolls away, the clef and key stay at the left edge.
                 if horizontal.x > inset {
-                    StickyClef(track: track, metrics: metrics, inset: inset)
+                    StickyClef(scale: ScoreForm(p).keys(for: track, end: end).scale(at: (horizontal.x - inset) / ppb), metrics: metrics)
                         .offset(x: horizontal.x)
                         .allowsHitTesting(false)
                 }
@@ -144,7 +179,7 @@ struct ScoreLane: View {
     private func click(_ loc: CGPoint, end: Double) {
         studio.selectedTrackID = track.id
         let beat = (loc.x - inset) / ppb
-        let (_, _, staffs) = ScoreStaff.make(track, beatsPerBar: studio.project.beatsPerBar, end: end)
+        let (_, _, staffs) = ScoreStaff.make(track, form: ScoreForm(studio.project), end: end)
         let hit = staffs.flatMap(\.events).filter { !$0.isRest && $0.clip != nil }
             .min { abs($0.start - beat) < abs($1.start - beat) }
         if let hit, abs((hit.start - beat) * ppb) < max(8, metrics.g * 1.6), loc.x >= inset {
@@ -158,12 +193,11 @@ struct ScoreLane: View {
 
 /// The clef and key signature pinned to the left edge while scrolled.
 private struct StickyClef: View {
-    let track: Track
+    /// The key at the left edge.
+    let scale: HarmonicSpace.Scale?
     let metrics: ScoreMetrics
-    let inset: CGFloat
 
     var body: some View {
-        let scale = ScoreMetrics.scale(of: track)
         let staves = metrics.staves
         let key = Notation.keySignature(for: scale)
         let width = metrics.g * (4.6 + 1.15 * CGFloat(abs(key.count)))
@@ -185,8 +219,7 @@ private struct StickyClef: View {
 private struct ScoreCanvas: View, Equatable {
     let track: Track
     let ppb: Double
-    let beatsPerBar: Int
-    let beatUnit: Int
+    let form: ScoreForm
     let end: Double
     let totalBeats: Double
     let inset: CGFloat
@@ -196,15 +229,17 @@ private struct ScoreCanvas: View, Equatable {
     let dark: Bool
 
     static func == (a: Self, b: Self) -> Bool {
-        a.track == b.track && a.ppb == b.ppb && a.beatsPerBar == b.beatsPerBar && a.beatUnit == b.beatUnit && a.end == b.end && a.totalBeats == b.totalBeats
+        a.track == b.track && a.ppb == b.ppb && a.form == b.form && a.end == b.end && a.totalBeats == b.totalBeats
             && a.inset == b.inset && a.metrics.g == b.metrics.g && a.metrics.staves == b.metrics.staves
             && a.selectedClip == b.selectedClip && a.chunk == b.chunk && a.dark == b.dark
     }
 
     var body: some View {
-        let (staves, scale, staffs) = ScoreStaff.make(track, beatsPerBar: beatsPerBar, end: end)
+        let (staves, scale, staffs) = ScoreStaff.make(track, form: form, end: end)
+        let keys = form.keys(for: track, end: end)
+        let meter = form.meter
+        let beatsPerBar = form.beatsPerBar, beatUnit = form.beatUnit
         let g = metrics.g
-        let bar = Double(beatsPerBar)
         let color = Theme.track(track.colorIndex)
         let ink = track.mute ? Theme.ink3 : Theme.ink
         // Only what's on screen (plus a margin) is drawn.
@@ -236,13 +271,35 @@ private struct ScoreCanvas: View, Equatable {
             }
             // Bar lines, through both staves of a grand staff.
             let top = metrics.bottoms[0] - 4 * g, low = metrics.bottoms.last!
-            var b = 0.0
-            while b <= end + 1e-9 {
+            for (b, _) in meter.bars(from: 0, to: end) + [(end, -1)] {
                 let bx = x(b)
                 if bx >= from - 2 && bx <= to + 2 {
                     ctx.fill(Path(CGRect(x: bx - 0.5, y: top, width: b == end ? 2.5 : 1, height: low - top)), with: .color(Theme.ink2))
                 }
-                b += bar
+            }
+            // Key and meter changes at sections: a double bar, then the new signatures.
+            var changes: [Double: (key: HarmonicSpace.Scale??, meter: (Int, Int)?)] = [:]
+            for c in keys.changes where c.start < end { changes[c.start, default: (nil, nil)].key = .some(c.scale) }
+            for s in form.sections where s.beatsPerBar != nil && s.start > 0 && s.start < end { changes[s.start, default: (nil, nil)].meter = (s.beatsPerBar!, s.beatUnit ?? 4) }
+            for (b, c) in changes {
+                let bx = x(b)
+                guard bx >= from - 60 && bx <= to + 2 else { continue }
+                ctx.fill(Path(CGRect(x: bx - 3.5, y: top, width: 1, height: low - top)), with: .color(Theme.ink2))
+                var cx = bx + g * 0.7
+                for (k, staff) in staffs.enumerated() {
+                    var kx = cx
+                    if let sc = c.key {
+                        let sig = Notation.keySignature(for: sc)
+                        r.keySignature(sig, clef: staff.clef, x: kx, bottom: metrics.bottoms[k])
+                        kx += 1.15 * g * CGFloat(abs(sig.count)) + g * 0.6
+                    }
+                    if let m = c.meter { r.timeSignature(m.0, unit: m.1, x: kx + g * 0.6, bottom: metrics.bottoms[k]) }
+                    if k == staffs.count - 1 { cx = kx }
+                }
+                if let sc = c.key {
+                    ctx.draw(Text(sc?.spelledName ?? "no key").font(Theme.label(9)).foregroundColor(Theme.accent),
+                             at: CGPoint(x: bx + 2, y: top - 2.4 * g), anchor: .leading)
+                }
             }
             if staves == .grand {
                 ctx.fill(Path(CGRect(x: inset - 1, y: top, width: 1, height: low - top)), with: .color(Theme.ink2))

@@ -496,8 +496,18 @@ public enum HarmonicSpace {
                 if a > 0 { sharps += 1 } else if a < 0 { flats += 1 }
                 names[pcv] = letters[l] + accidental(a)
             }
+            // Notes outside the scale, by their degree above the tonic: ♭2, ♭3/3, ♯4, ♭6/6, ♭7/7
+            // (A minor: C#, F#, G#, Bb; C major: Db, Eb, F#, Ab, Bb).
             let fill = sharps > flats ? sharpNames : flats > sharps ? flatNames : rootNames
-            let full = (0..<12).map { names[$0] ?? fill[$0] }
+            let degreeOf = [1: 1, 3: 2, 4: 2, 6: 3, 8: 5, 9: 5, 10: 6, 11: 6]
+            let full = (0..<12).map { p -> String in
+                if let n = names[p] { return n }
+                if let d = degreeOf[pc(p - scale.root)] {
+                    let l = (li + d) % 7, a = step(letterPCs[l], to: p)
+                    if abs(a) == 1 { return letters[l] + accidental(a) }
+                }
+                return fill[p]
+            }
             // Ties prefer the usual name of the root.
             let rank = cost * 2 + (rootNames[scale.root] == letters[li] + accidental(rootAcc) ? 0 : 1)
             if best == nil || rank < best!.cost { best = (rank, full) }

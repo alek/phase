@@ -33,6 +33,10 @@ final class SpellingTests: XCTestCase {
         // Outside the key, notes lean the key's way.
         XCTAssertEqual(HS.name(10, in: s("E major")), "A#")
         XCTAssertEqual(HS.name(6, in: s("F major")), "Gb")
+        XCTAssertEqual(HS.name(1, in: s("A minor")), "C#")
+        XCTAssertEqual(HS.name(8, in: s("A minor")), "G#")
+        XCTAssertEqual(HS.name(10, in: s("C major")), "Bb")
+        XCTAssertEqual(HS.name(6, in: s("C major")), "F#")
         XCTAssertEqual(HS.noteName(60, in: s("Db major")), "C4")
         XCTAssertEqual(HS.noteName(65, in: s("F# major")), "E#4")
         XCTAssertEqual(HS.noteName(59, in: s("Gb major")), "B3")

@@ -178,7 +178,13 @@ public enum Notation {
     /// Notes and rests as written from `from` to `to` (whole bars), quantized to 16ths. Notes that
     /// start together share a stem; a note is cut short where the next one starts.
     public static func events(_ notes: [Sounding], from: Double, to: Double, beatsPerBar: Int) -> [Event] {
-        let bar = Double(beatsPerBar)
+        var p = Project()
+        p.beatsPerBar = beatsPerBar
+        return events(notes, from: from, to: to, meter: MeterMap(p))
+    }
+
+    /// The same, with bars from a meter map (sections that change meter start new bars).
+    public static func events(_ notes: [Sounding], from: Double, to: Double, meter: MeterMap) -> [Event] {
         func q(_ x: Double) -> Double { (x / grid).rounded() * grid }
         var byStart: [Double: [Sounding]] = [:]
         for n in notes {
@@ -206,8 +212,10 @@ public enum Notation {
             var a = s
             var first = true
             while a < e - eps {
-                let barStart = floor(a / bar + eps) * bar
-                let b = min(e, barStart + bar)
+                let barStart = meter.barStart(at: a + eps)
+                let barEnd = meter.nextBar(atOrAfter: a + eps)
+                let bar = barEnd - barStart
+                let b = min(e, barEnd)
                 if pitches.isEmpty && abs(a - barStart) < eps && abs(b - barStart - bar) < eps {
                     out.append(Event(start: a, value: bar, base: bar, dotted: false, pitches: [], tie: false, tiedIn: false, wholeBar: true, clip: nil))
                 } else {
@@ -249,13 +257,27 @@ public enum Notation {
     /// signature and earlier notes in the bar already say. A note tied over a bar line keeps its
     /// accidental without repeating it.
     public static func accidentals(_ events: [Event], scale: HarmonicSpace.Scale?, beatsPerBar: Int) -> [[Int?]] {
-        let key = keySignature(for: scale).accidentals
-        let names = HS.spelling(for: scale)
+        var p = Project()
+        p.beatsPerBar = beatsPerBar
+        return accidentals(events, meter: MeterMap(p)) { _ in scale }
+    }
+
+    /// The same, with bars from a meter map and the key changing along the song (`scale(at:)`).
+    public static func accidentals(_ events: [Event], meter: MeterMap, scale: (Double) -> HarmonicSpace.Scale?) -> [[Int?]] {
         var bar = -1.0
         var state: [Int: Int] = [:]
+        var current: HarmonicSpace.Scale?? = .none
+        var key: [Int] = []
+        var names: [String] = []
         return events.map { e in
-            let b = floor(e.start / Double(beatsPerBar) + eps)
+            let b = meter.barStart(at: e.start + eps)
             if b != bar { bar = b; state = [:] }
+            let sc = scale(e.start)
+            if current == nil || current! != sc {
+                current = .some(sc)
+                key = keySignature(for: sc).accidentals
+                names = HS.spelling(for: sc)
+            }
             return e.pitches.map { p in
                 let w = written(p, name: names[HS.pc(p)])
                 let current = state[w.step] ?? key[w.letter]
