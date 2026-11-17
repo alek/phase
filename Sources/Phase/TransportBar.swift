@@ -81,7 +81,6 @@ struct TransportBar: View {
             .frame(width: 116)
 
             MCPStatusPill()
-                .fixedSize()
                 .padding(.trailing, 14)
         }
         .frame(height: 64)
@@ -232,18 +231,32 @@ private struct ClaudeToggle: View {
         }()
         let recent = studio.activity.last.map { Date().timeIntervalSince($0.date) < 2 } ?? false
         let on = session.isShown
+        let dot = recent ? Theme.accent : color
         Button { session.toggle { openClaude() } } label: {
-            HStack(spacing: 7) {
-                Circle().fill(recent ? Theme.accent : color).frame(width: 7, height: 7)
-                Text(text).font(Theme.label(12)).foregroundStyle(on ? Theme.onInk : Theme.ink)
+            // A narrow window gets the dot and a "c" instead of the full label.
+            if #available(macOS 13, *) {
+                ViewThatFits(in: .horizontal) {
+                    pill(dot: dot, text: text, on: on)
+                    pill(dot: dot, text: "c", on: on, compact: true)
+                }
+            } else {
+                pill(dot: dot, text: text, on: on)
             }
-            .padding(.horizontal, 12).frame(height: 28)
-            .background(Capsule().fill(on ? Theme.ink : Theme.surface))
-            .overlay(Capsule().stroke(on ? Theme.ink : Theme.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .help(on ? "Hide Claude; the studio grows to fill the screen (⌘K opens it again)"
                  : "Open Claude beside the studio, which shrinks to make room (⌘K). Setup for other agents is in the Agent tab.")
+    }
+
+    private func pill(dot: Color, text: String, on: Bool, compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 4 : 7) {
+            Circle().fill(dot).frame(width: 7, height: 7)
+            Text(text).font(Theme.label(12)).foregroundStyle(on ? Theme.onInk : Theme.ink)
+        }
+        .padding(.horizontal, compact ? 8 : 12).frame(height: 28)
+        .background(Capsule().fill(on ? Theme.ink : Theme.surface))
+        .overlay(Capsule().stroke(on ? Theme.ink : Theme.line, lineWidth: 1))
+        .fixedSize()
     }
 }
 

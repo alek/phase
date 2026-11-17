@@ -24,6 +24,43 @@ public enum Presets {
         return Preset(name: name, category: category, patch: p, range: range)
     }
 
+    private static func piano(_ name: String, _ edit: (inout PianoParams) -> Void) -> Preset {
+        make(name, "Piano", .piano, range: 21...108) { p in
+            edit(&p.piano)
+            p.filter.type = .off
+            p.voice.polyphony = 32; p.voice.velocitySens = 0; p.voice.level = 0.8
+        }
+    }
+
+    private static func epiano(_ name: String, _ edit: (inout EPianoParams) -> Void) -> Preset {
+        make(name, "Keys", .epiano, range: 28...103) { p in
+            edit(&p.epiano)
+            p.filter.type = .off
+            p.voice.polyphony = 32; p.voice.velocitySens = 0; p.voice.level = 0.8
+        }
+    }
+
+    private static func bass(_ name: String, _ edit: (inout SynthPatch) -> Void) -> Preset {
+        make(name, "Bass", .bass, range: 24...55) { p in
+            p.filter.type = .off
+            p.voice.mode = .mono; p.voice.velocitySens = 0.35; p.voice.level = 0.75
+            p.ampEnv = env(0.002, 0.3, 1, 0.12)
+            edit(&p)
+        }
+    }
+
+    private static func kit(_ name: String, _ edit: (inout DrumParams) -> Void) -> Preset {
+        make(name, "Drums", .drums) { p in
+            p.drums.kit = .acoustic
+            p.drums.kickTune = 58; p.drums.kickDecay = 0.32; p.drums.kickPunch = 0.3; p.drums.kickClick = 0.4
+            p.drums.snareTune = 200; p.drums.snareSnappy = 0.7; p.drums.snareDecay = 0.2
+            p.drums.hatTone = 0.55; p.drums.hatDecay = 0.35; p.drums.cymbalDecay = 2.4
+            p.drums.tomTune = 1; p.drums.tomDecay = 0.45; p.drums.drive = 0.12
+            edit(&p.drums)
+            p.filter.type = .off; p.voice.level = 0.85; p.voice.velocitySens = 0
+        }
+    }
+
     private static func env(_ a: Double, _ d: Double, _ s: Double, _ r: Double) -> EnvelopeParams {
         EnvelopeParams(attack: a, decay: d, sustain: s, release: r)
     }
@@ -206,6 +243,139 @@ public enum Presets {
                 p.modal.material = .tube; p.modal.decay = 1.5; p.modal.damping = 0.7; p.modal.hardness = 0.6
                 p.filter.type = .off; p.ampEnv = env(0.001, 1, 1, 1)
             },
+            // Piano (physical model)
+            piano("Concert Grand") { _ in },
+            piano("Bright Grand") { p in p.hardness = 0.75; p.brightness = 0.75; p.body = 0.4 },
+            piano("Ballad Grand") { p in p.hardness = 0.35; p.brightness = 0.4; p.pedal = 0.6; p.sympathetic = 0.5 },
+            piano("Upright Piano") { p in p.model = .upright; p.hardness = 0.55; p.body = 0.6; p.width = 0.4 },
+            piano("Soft Felt Piano") { p in p.model = .felt; p.hardness = 0.2; p.mechanics = 0.5; p.width = 0.5 },
+            piano("Honky-Tonk Piano") { p in p.model = .honkytonk; p.unisonDetune = 10; p.hardness = 0.7; p.width = 0.4 },
+            // Electric piano (physical model)
+            epiano("Suitcase Rhodes") { p in p.tremolo = 0.35; p.tremoloRate = 4.2 },
+            epiano("Lush Rhodes") { p in
+                p.voicing = 0.68; p.bell = 0.4; p.bark = 0.3; p.hardness = 0.4; p.pedal = 0.5
+                p.tremolo = 0.45; p.tremoloRate = 3.4; p.tone = 0.42; p.width = 0.5; p.drive = 0.1
+            },
+            epiano("Stage Rhodes") { p in p.model = .stage; p.bark = 0.65; p.drive = 0.35; p.voicing = 0.45 },
+            epiano("Mk II Rhodes") { p in p.model = .mk2; p.bell = 0.55; p.tone = 0.55 },
+            epiano("Dyno Rhodes") { p in p.model = .dyno; p.bell = 0.7; p.tone = 0.62; p.tremolo = 0.2; p.tremoloRate = 5; p.bark = 0.3 },
+            epiano("Wurlitzer") { p in p.model = .wurlitzer; p.bark = 0.5; p.drive = 0.25; p.decay = 1 },
+            epiano("Wurli Tremolo") { p in p.model = .wurlitzer; p.bark = 0.4; p.tremolo = 0.5; p.tremoloRate = 5.6 },
+            // Bass (Taurus-style)
+            bass("Taurus Bass") { _ in },
+            bass("Taurus Pedal") { p in
+                p.bass.cutoff = 180; p.bass.resonance = 0.35; p.bass.envAmount = 3.5; p.bass.decay = 0.9; p.bass.sustain = 0.4
+                p.bass.boost = 0.7; p.ampEnv = env(0.002, 0.5, 1, 0.4)
+            },
+            bass("Rolling Sub") { p in
+                p.bass.osc2Wave = .triangle; p.bass.osc2Level = 0.35; p.bass.sub = 0.8; p.bass.cutoff = 150; p.bass.resonance = 0.1
+                p.bass.envAmount = 1.5; p.bass.decay = 0.3; p.bass.sustain = 0.4; p.bass.boost = 0.5; p.bass.drive = 0.2
+                p.voice.mode = .legato; p.voice.glide = 0.03
+            },
+            bass("Reese Bass") { p in
+                p.bass.unison = 3; p.bass.unisonDetune = 22; p.bass.osc2Detune = -9; p.bass.cutoff = 520; p.bass.resonance = 0.15
+                p.bass.envAmount = 1; p.bass.sustain = 0.8; p.bass.drive = 0.45; p.bass.sub = 0.5
+                p.voice.mode = .legato; p.voice.glide = 0.02
+            },
+            bass("Deep Sub") { p in
+                p.bass.osc1Wave = .triangle; p.bass.osc2Level = 0; p.bass.sub = 1; p.bass.cutoff = 300; p.bass.envAmount = 0.5
+                p.bass.drive = 0.1; p.bass.boost = 0.3; p.voice.mode = .legato; p.voice.glide = 0.05
+            },
+            bass("Moog Pluck Bass") { p in
+                p.bass.osc1Wave = .square; p.bass.cutoff = 200; p.bass.envAmount = 4.5; p.bass.decay = 0.18; p.bass.sustain = 0
+                p.bass.resonance = 0.45; p.ampEnv = env(0.002, 0.35, 0.6, 0.1)
+            },
+            // Pads for atmospheric drum & bass
+            make("String Machine", "Pad", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 0.8, pulse: 0.3); p.poly.osc1.pwmDepth = 0.15; p.poly.osc1.pwmRate = 0.5
+                p.poly.osc2 = PolyOsc(saw: 0.7, octave: 1, fine: -6, level: 0.45)
+                p.poly.unison = 2; p.poly.unisonDetune = 10; p.poly.unisonSpread = 0.8; p.poly.drift = 0.35
+                p.poly.svfMode = .highpass; p.poly.filter1 = PolyFilter(cutoff: 220, resonance: 0.05, keyTrack: 0)
+                p.poly.filter2 = PolyFilter(cutoff: 3200, resonance: 0.05, envAmount: 0.5, keyTrack: 0.3)
+                p.poly.env2 = PolyEnvelope(attack: 0.6, decay1: 1, breakpoint: 0.9, decay2: 2, sustain: 0.8, release: 2)
+                p.ampEnv = env(0.45, 1, 0.9, 2.2); p.voice.polyphony = 16
+            },
+            make("Choir Pad", "Pad", .wavetable) { p in
+                p.wavetable.table = .vocal; p.wavetable.position = 0.35; p.wavetable.unison = 4; p.wavetable.unisonDetune = 9
+                p.filter.type = .lowpass12; p.filter.cutoff = 2800; p.filter.keyTrack = 0.3
+                p.ampEnv = env(1.1, 1.5, 0.9, 2.8)
+                p.mod[0] = ModSlot(source: .lfo1, destination: .wavetablePosition, amount: 0.15); p.lfo1.rate = 0.12; p.lfo1.shape = .triangle
+                p.mod[1] = ModSlot(source: .lfo2, destination: .pitch, amount: 0.003); p.lfo2.rate = 4.8
+            },
+            make("Deep Space Pad", "Pad", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 0.3, triangle: 0.8); p.poly.osc2 = PolyOsc(saw: 0.5, sine: 0.4, fine: 9, level: 0.7)
+                p.poly.unison = 3; p.poly.unisonDetune = 16; p.poly.unisonSpread = 1; p.poly.drift = 0.5
+                p.poly.filter2 = PolyFilter(cutoff: 1500, resonance: 0.2, envAmount: 1.2, keyTrack: 0.3)
+                p.poly.env2 = PolyEnvelope(attack: 2.5, decay1: 3, breakpoint: 0.6, decay2: 4, sustain: 0.5, release: 4)
+                p.ampEnv = env(1.8, 2, 0.9, 4.5); p.voice.polyphony = 16
+                p.mod[0] = ModSlot(source: .lfo2, destination: .cutoff, amount: 0.06); p.lfo2.rate = 0.07
+            },
+            // Poly (Andromeda-style analog)
+            make("Poly Brass", "Brass", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 1); p.poly.osc2 = PolyOsc(saw: 1, fine: 7, level: 0.8)
+                p.poly.unison = 2; p.poly.unisonDetune = 9
+                p.poly.filter2 = PolyFilter(cutoff: 700, resonance: 0.12, envAmount: 3.2, keyTrack: 0.6)
+                p.poly.env2 = PolyEnvelope(attack: 0.06, decay1: 0.25, breakpoint: 0.7, decay2: 1.5, sustain: 0.55, release: 0.3, velocity: 0.6)
+                p.poly.env1 = PolyEnvelope(attack: 0.001, decay1: 0.08, breakpoint: 0, decay2: 0.05, sustain: 0, release: 0.1)
+                p.poly.env1Osc2 = -0.6
+                p.ampEnv = env(0.03, 0.4, 0.85, 0.3); p.voice.polyphony = 16
+            },
+            make("Poly Strings", "Pad", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 0.8, pulse: 0.4); p.poly.osc1.pwmDepth = 0.2; p.poly.osc1.pwmRate = 0.6
+                p.poly.osc2 = PolyOsc(saw: 0.8, octave: 1, fine: -8, level: 0.5); p.poly.osc2.pwmDepth = 0.25
+                p.poly.unison = 3; p.poly.unisonDetune = 14; p.poly.unisonSpread = 0.9; p.poly.drift = 0.4
+                p.poly.svfMode = .highpass; p.poly.filter1 = PolyFilter(cutoff: 180, resonance: 0.05, keyTrack: 0)
+                p.poly.filter2 = PolyFilter(cutoff: 3200, resonance: 0.1, envAmount: 0.6, keyTrack: 0.4)
+                p.ampEnv = env(0.45, 1, 0.9, 1.4); p.voice.polyphony = 16
+            },
+            make("Nebula Pad", "Pad", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 0.6, triangle: 0.5); p.poly.osc2 = PolyOsc(saw: 0.7, semitone: 7, fine: 4, level: 0.55)
+                p.poly.osc1.sub = 0.3; p.poly.unison = 4; p.poly.unisonDetune = 18; p.poly.unisonSpread = 1; p.poly.drift = 0.5
+                p.poly.routing = .parallel; p.poly.svfMode = .bandpass
+                p.poly.filter1 = PolyFilter(cutoff: 1400, resonance: 0.45, envAmount: 1.5, keyTrack: 0.3, level: 0.6)
+                p.poly.filter2 = PolyFilter(cutoff: 900, resonance: 0.3, envAmount: 2, keyTrack: 0.4)
+                p.poly.env2 = PolyEnvelope(delay: 0.1, attack: 1.8, decay1: 2, breakpoint: 0.8, decay2: 4, sustain: 0.45, release: 2.5)
+                p.ampEnv = env(0.9, 2, 0.85, 2.5); p.voice.polyphony = 16
+                p.mod[0] = ModSlot(source: .lfo2, destination: .cutoff, amount: 0.08); p.lfo2.rate = 0.15
+            },
+            make("Sync Lead", "Lead", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 1, semitone: 7); p.poly.osc1.sync = .hard
+                p.poly.osc2 = PolyOsc(saw: 0, pulse: 0.6, level: 0.4)
+                p.poly.env1 = PolyEnvelope(attack: 0.001, decay1: 0.6, breakpoint: 0.2, decay2: 1.5, sustain: 0.1, release: 0.3)
+                p.poly.env1Osc1 = 14
+                p.poly.filter2 = PolyFilter(cutoff: 2600, resonance: 0.2, envAmount: 1.5, keyTrack: 0.5)
+                p.ampEnv = env(0.003, 0.3, 0.9, 0.2); p.voice.mode = .legato; p.voice.glide = 0.05
+            },
+            make("Poly Bass", "Bass", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 1, pulse: 0.5); p.poly.osc1.sub = 0.7
+                p.poly.osc2 = PolyOsc(saw: 1, octave: -1, fine: 5, level: 0.6)
+                p.poly.filter2 = PolyFilter(cutoff: 220, resonance: 0.35, envAmount: 4, keyTrack: 0.5); p.poly.filter2.drive = 0.4
+                p.poly.env2 = PolyEnvelope(attack: 0.001, decay1: 0.12, breakpoint: 0.3, decay2: 0.5, sustain: 0.15, release: 0.12, velocity: 0.5)
+                p.ampEnv = env(0.001, 0.3, 0.9, 0.08); p.voice.mode = .mono; p.voice.glide = 0.03
+            },
+            make("Ring Bells", "Keys", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 0, sine: 1); p.poly.osc2 = PolyOsc(saw: 0, triangle: 1, octave: 1, semitone: 4, level: 0)
+                p.poly.ring = 0.8; p.poly.fm = 0.15
+                p.poly.filter2 = PolyFilter(cutoff: 6000, resonance: 0.05, keyTrack: 0.5)
+                p.ampEnv = env(0.001, 2.2, 0, 1.8); p.voice.polyphony = 16
+            },
+            make("FM Growl", "Bass", .poly) { p in
+                p.filter.type = .off
+                p.poly.osc1 = PolyOsc(saw: 0.4, sine: 0.8); p.poly.osc2 = PolyOsc(saw: 0, sine: 1, octave: -1, level: 0.2)
+                p.poly.fm = 0.3; p.poly.env1FM = 0.6
+                p.poly.env1 = PolyEnvelope(attack: 0.001, decay1: 0.3, breakpoint: 0.2, decay2: 0.6, sustain: 0.2, release: 0.2)
+                p.poly.filter2 = PolyFilter(cutoff: 500, resonance: 0.5, envAmount: 3, keyTrack: 0.4); p.poly.filter2.drive = 0.6
+                p.ampEnv = env(0.002, 0.3, 0.9, 0.1); p.voice.mode = .mono
+                p.mod[0] = ModSlot(source: .lfo1, destination: .fmAmount, amount: 0.3); p.lfo1.sync = true; p.lfo1.beats = 0.5
+            },
             // Piano (modal strings)
             make("Grand Piano", "Piano", .modal, range: 21...108) { p in
                 p.modal.material = .piano; p.modal.decay = 7; p.modal.damping = 0.35; p.modal.hardness = 0.6; p.modal.inharmonicity = 0.25
@@ -371,6 +541,13 @@ public enum Presets {
                 p.drums.kickTune = 55; p.drums.kickDecay = 0.35; p.drums.kickPunch = 0.8; p.drums.kickClick = 0.7
                 p.drums.snareSnappy = 0.75; p.drums.snareTune = 200; p.drums.hatTone = 0.7; p.drums.drive = 0.25
                 p.filter.type = .off; p.voice.level = 0.85
+            },
+            kit("Break Kit") { p in p.room = 0.35; p.crunch = 0.2 },
+            kit("Amen Kit") { p in p.snareTune = 215; p.snareDecay = 0.17; p.pitch = 2; p.crunch = 0.45; p.room = 0.3; p.drive = 0.25 },
+            kit("Think Kit") { p in p.snareTune = 235; p.snareSnappy = 0.85; p.hatTone = 0.7; p.crunch = 0.35; p.kickTune = 62 },
+            kit("Jazz Kit") { p in
+                p.kickTune = 64; p.kickDecay = 0.4; p.kickClick = 0.25; p.snareSnappy = 0.5; p.snareDecay = 0.25
+                p.cymbalDecay = 3.2; p.room = 0.5; p.crunch = 0; p.drive = 0.05
             },
             make("Lo-Fi Kit", "Drums", .drums) { p in
                 p.drums.kickTune = 50; p.drums.kickDecay = 0.4; p.drums.snareSnappy = 0.4; p.drums.hatTone = 0.2

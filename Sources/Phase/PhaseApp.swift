@@ -318,6 +318,11 @@ struct PhaseCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Project") { model.studio.newProject() }.keyboardShortcut("n")
+            Menu("New from Template") {
+                ForEach(Studio.templates, id: \.name) { t in
+                    Button(t.name) { model.studio.newProject(template: t) }
+                }
+            }
             Button("Open…") { model.openProject() }.keyboardShortcut("o")
         }
         CommandGroup(replacing: .saveItem) {
@@ -337,6 +342,7 @@ struct PhaseCommands: Commands {
             Button("Zoom to Fit Song") { NotificationCenter.default.post(name: .arrangeZoom, object: "fit") }.keyboardShortcut("0")
             FollowPlayheadToggle()
             ScoreModeToggle()
+            ChordLaneToggle()
             Divider()
             Picker("Appearance", selection: $appearance) {
                 Text("System").tag("system")

@@ -453,7 +453,7 @@ struct EffectCard: View {
 /// Encoder color by effect family: space blue, tone green, dynamics and dirt orange.
 func effectColor(_ k: EffectKind) -> Color {
     switch k {
-    case .chorus, .phaser, .delay, .reverb: return Theme.blue
+    case .chorus, .phaser, .delay, .reverb, .hall, .ensemble: return Theme.blue
     case .eq, .parametric, .exciter, .autofilter, .width: return Theme.green
     case .drive, .bitcrush, .tape, .compressor, .glue, .multiband, .deesser, .transient, .gate, .clipper, .limiter: return Theme.orange
     case .utility: return Theme.ink2

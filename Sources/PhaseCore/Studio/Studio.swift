@@ -264,6 +264,18 @@ public final class Studio: ObservableObject {
         core.send(.seek(0))
     }
 
+    /// Replaces the project with a template's (unsaved, like New Project).
+    public func newProject(template: ProjectTemplate) {
+        core.send(.stop)
+        core.send(.seek(0))
+        let p = template.build()
+        mutate { $0 = p }
+        undoStack.removeAll(); redoStack.removeAll(); canUndo = false
+        fileURL = nil
+        selectedTrackID = p.tracks.first?.id
+        selectedClipID = p.tracks.first?.clips.first?.id
+    }
+
     public func save(to url: URL) throws {
         capturePluginStates()
         let enc = JSONEncoder()

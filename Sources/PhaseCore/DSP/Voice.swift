@@ -33,6 +33,11 @@ final class Voice {
     var pluck = PluckGen()
     var modal = ModalGen()
     var drum = DrumGen()
+    let poly = PolyGen()
+    let piano = PianoGen()
+    let epiano = EPianoGen()
+    let bass = BassGen()
+    let kit = KitGen()
 
     var filterL = FilterState()
     var filterR = FilterState()
@@ -46,7 +51,10 @@ final class Voice {
         bufL.deallocate(); bufR.deallocate(); ampBuf.deallocate()
     }
 
-    var level: Double { ampEnv.value }
+    var level: Double { max(ampEnv.value, Double(max(piano.level, epiano.level, kit.level))) }
+
+    /// Engines that shape their own sound and end by themselves (no amp envelope).
+    static func selfEnding(_ e: EngineKind) -> Bool { e == .drums || e == .piano || e == .epiano }
 
     func trigger(pitch: Int, velocity: Double, tag: Int, order: UInt64, patch: SynthPatch, sr: Double, legato: Bool) {
         let wasActive = active && !released
@@ -76,7 +84,13 @@ final class Voice {
         case .additive: if ampEnv.value < 0.001 { additive.start() }
         case .pluck: pluck.start(freq: freq, velocity: velocity, sr: sr)
         case .modal: modal.start(freq: freq, velocity: velocity, p: patch.modal, sr: sr)
-        case .drums: drum.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr)
+        case .drums:
+            if patch.drums.kit == .acoustic { kit.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr) }
+            else { drum.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr) }
+        case .poly: poly.start(velocity: velocity, p: patch.poly, sr: sr, retrigger: ampEnv.value < 0.001)
+        case .piano: piano.start(note: pitch, freq: freq, velocity: velocity, p: patch.piano, sr: sr)
+        case .epiano: epiano.start(note: pitch, freq: freq, velocity: velocity, p: patch.epiano, sr: sr)
+        case .bass: bass.start(velocity: velocity, p: patch.bass, sr: sr, retrigger: ampEnv.value < 0.001)
         case .external: break // played by the plugin, not voices
         }
     }
@@ -92,9 +106,13 @@ final class Voice {
         guard active, !released else { return }
         released = true
         if engine == .drums { return }
+        if engine == .piano { piano.release(); return }
+        if engine == .epiano { epiano.release(); return }
         ampEnv.gateOff()
         modEnv.gateOff()
         fm.release()
+        poly.release()
+        bass.release()
     }
 
     func kill() {
@@ -102,6 +120,10 @@ final class Voice {
         released = true
         ampEnv.reset(); modEnv.reset()
         drum.done = true
+        kit.done = true
+        piano.level = 0
+        epiano.level = 0
+        kit.level = 0
     }
 
     /// Renders `n` (<= kBlock) samples and adds them to `outL`/`outR`.
@@ -128,7 +150,8 @@ final class Voice {
         var me = 0.0
         for _ in 0..<n { me = modEnv.next() }
 
-        let isDrums = patch.engine == .drums
+        // Drums and the pianos shape their own sound and end by themselves.
+        let isDrums = Voice.selfEnding(patch.engine)
         if isDrums {
             for s in 0..<n { ampBuf[s] = 1 }
         } else {
@@ -179,7 +202,12 @@ final class Voice {
         case .additive: additive.render(n, freq: freq, m: m, p: patch.additive, sr: sr, bufL, bufR)
         case .pluck: pluck.render(n, freq: freq, p: patch.pluck, sr: sr, bufL, bufR)
         case .modal: modal.render(n, freq: freq, sr: sr, held: !released, bufL, bufR)
-        case .drums: alive = drum.render(n, p: patch.drums, sr: sr, bufL, bufR)
+        case .drums:
+            alive = patch.drums.kit == .acoustic ? kit.render(n, p: patch.drums, sr: sr, bufL, bufR) : drum.render(n, p: patch.drums, sr: sr, bufL, bufR)
+        case .poly: poly.render(n, freq: freq, key: curPitch, m: m, p: patch.poly, sr: sr, bufL, bufR)
+        case .piano: alive = piano.render(n, p: patch.piano, sr: sr, bufL, bufR)
+        case .epiano: alive = epiano.render(n, p: patch.epiano, sr: sr, bufL, bufR)
+        case .bass: bass.render(n, freq: freq, key: curPitch, m: m, p: patch.bass, sr: sr, bufL, bufR)
         case .external: alive = false
         }
 

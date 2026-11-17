@@ -98,7 +98,8 @@ final class HarmonyModel: ObservableObject {
 
     /// Recenters on the instrument track's harmony at `beat`: on the map, the chord the track
     /// itself plays there, else the chord the song sounds there, else its key's tonic. On the
-    /// fretboard the track's own notes are left out, so it shows what to play over everything else.
+    /// keys and the fretboard, the song's chord there as the chord lane names it; when the lane
+    /// has none, the other tracks' notes, so it shows what to play over everything else.
     /// Returns false when there is nothing to read.
     @discardableResult
     func syncToSong(_ studio: Studio, beat: Double) -> Bool {
@@ -118,8 +119,11 @@ final class HarmonyModel: ObservableObject {
             .flatMap { HS.agrees($0.1, with: heard) ? $0 : nil }
         chartScale = mark?.0.scale.flatMap(HS.scale)
         let fromTrack = mode == .map ? track.flatMap { HS.chord(of: $0, at: beat, span: 1) } : nil
+        // Over the keys and the neck, the song's chord at the playhead, as the chord lane reads it.
+        let fromSong = mode.showsNotes ? ChordCache.shared.song(studio.project).span(at: beat).flatMap(HS.chord(of:)) : nil
         guard let chord = mark?.1
                 ?? fromTrack
+                ?? fromSong
                 ?? HS.identify(heard)
                 ?? HS.identify(HS.pitches(in: studio.project, at: beat))
                 ?? trackKey.flatMap(HS.tonic(of:)) else { return false }

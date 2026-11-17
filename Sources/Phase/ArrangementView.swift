@@ -16,6 +16,7 @@ extension EnvironmentValues {
 }
 private let rulerHeight: CGFloat = 28
 private let sectionLaneHeight: CGFloat = 26
+private let chordLaneHeight: CGFloat = 24
 private let headerWidth: CGFloat = 310
 /// Horizontal zoom range in points per beat: from a whole long song on screen to single 16ths.
 private let minPPB = 0.5, maxPPB = 80.0
@@ -43,6 +44,7 @@ struct ArrangementView: View {
     }
     @AppStorage("arrangeRowHeight") private var rowHeight: Double = defaultRowHeight
     @AppStorage("arrangeMode") private var mode = ArrangeMode.timeline.rawValue
+    @AppStorage("showChordLane") private var showChords = true
     @State private var laneWidth: Double = 800
     @State private var pinchStart: Double?
     /// How far the track list is scrolled down; the ruler and column header stay pinned by it.
@@ -98,6 +100,24 @@ struct ArrangementView: View {
                 }
                 .frame(height: sectionLaneHeight)
                 Hairline()
+                if showChords {
+                    HStack(spacing: 0) {
+                        ChordHeaderCell().frame(width: headerWidth).background(Theme.body).zIndex(1)
+                        Hairline(vertical: true).zIndex(1)
+                        Color.clear
+                            .frame(maxWidth: .infinity)
+                            .overlay(alignment: .topLeading) {
+                                ChordLane(ppb: ppb, height: chordLaneHeight)
+                                    .frame(width: totalBeats * ppb, height: chordLaneHeight, alignment: .topLeading)
+                                    .padding(.leading, inset)
+                                    .offset(x: -horizontal.x)
+                            }
+                            .clipped()
+                    }
+                    .frame(height: chordLaneHeight)
+                    .background(Theme.surface.opacity(0.5))
+                    Hairline()
+                }
                 HStack(spacing: 0) {
                     ColumnHeader().frame(width: headerWidth).background(Theme.body).zIndex(1)
                     Hairline(vertical: true).zIndex(1)
@@ -164,6 +184,8 @@ struct ArrangementView: View {
                         .onAppear { laneWidth = max(100, g.size.width - headerWidth - 1) }
                         .onValueChange(of: g.size.width) { w in laneWidth = max(100, w - headerWidth - 1) }
                 })
+                // Switching between timeline and score keeps the playhead in view.
+                .onValueChange(of: mode) { _ in studio.revealBeat(studio.live.beat) }
                 .onReceive(NotificationCenter.default.publisher(for: .arrangeZoom)) { n in
                     zoom(n.object as? String ?? "fit")
                 }
@@ -758,7 +780,7 @@ final class HorizontalOffset: ObservableObject {
 }
 
 /// Reports the enclosing scroll view's horizontal position whenever it scrolls.
-private struct ScrollWatcher: NSViewRepresentable {
+struct ScrollWatcher: NSViewRepresentable {
     let offset: HorizontalOffset
 
     final class Coordinator {
@@ -798,7 +820,7 @@ private struct PlayheadFollower: View {
     }
 }
 
-private struct FollowScroller: NSViewRepresentable {
+struct FollowScroller: NSViewRepresentable {
     let x: Double
     let active: Bool
 

@@ -32,6 +32,8 @@ public enum SynthCatalog {
     public static func sections(for engine: EngineKind) -> [String] {
         var seen = Set<String>(), out: [String] = []
         for p in params where p.engine == engine || p.engine == nil {
+            // The piano's own dampers and decay shape it; the amp envelope doesn't apply.
+            if (engine == .piano || engine == .epiano) && p.section == "Amp Envelope" { continue }
             if seen.insert(p.section).inserted { out.append(p.section) }
         }
         return out
@@ -120,7 +122,129 @@ public enum SynthCatalog {
         num("modal.inharmonicity", "Stiffness", "Resonator", 0, 1, engine: .modal, "Stretches partials sharp like a stiff string or bar")
         num("modal.rattle", "Rattle", "Resonator", 0, 1, engine: .modal, "Buzz of something loose on the resonator (bolt on a piano string)")
 
+        // Poly
+        for i in 1...2 {
+            let s = "Osc \(i)", p = "poly.osc\(i)"
+            num("\(p).octave", "Octave", s, -3, 3, int: true, engine: .poly)
+            num("\(p).semitone", "Semi", s, -12, 12, unit: "st", int: true, engine: .poly)
+            num("\(p).fine", "Fine", s, -100, 100, unit: "ct", engine: .poly)
+            num("\(p).saw", "Saw", s, 0, 1, engine: .poly, "Sawtooth level (all waveforms play at once)")
+            num("\(p).triangle", "Tri", s, 0, 1, engine: .poly, "Triangle level")
+            num("\(p).pulse", "Pulse", s, 0, 1, engine: .poly, "Pulse level")
+            num("\(p).sine", "Sine", s, 0, 1, engine: .poly, "Sine level")
+            num("\(p).pulseWidth", "PW", s, 0.05, 0.95, engine: .poly)
+            num("\(p).pwmDepth", "PWM", s, 0, 0.45, engine: .poly, "Depth of the oscillator's own PWM LFO")
+            num("\(p).pwmRate", "PWM Hz", s, 0.05, 20, unit: "Hz", log: true, engine: .poly)
+            num("\(p).sub", "Sub", s, 0, 1, engine: .poly, "Square sub-oscillator level")
+            num("\(p).subOctave", "Sub Oct", s, 1, 2, int: true, engine: .poly, "Sub one or two octaves down")
+            num("\(p).level", "Level", s, 0, 1, engine: .poly)
+            toggle("\(p).keyTrack", "Key Trk", s, engine: .poly, "Off: a fixed pitch (C3 plus the tuning) whatever key is played")
+            if i == 1 {
+                choice("\(p).sync", "Sync", s, PolySync.self, engine: .poly, "Osc 1 restarts with osc 2: hard resets, soft reverses direction")
+            }
+        }
+        num("poly.fm", "Lin FM", "Mix", 0, 1, engine: .poly, "Linear FM of osc 1 by osc 2")
+        num("poly.ring", "Ring", "Mix", 0, 1, engine: .poly, "Ring modulator (osc 1 × osc 2) level")
+        num("poly.noise", "Noise", "Mix", 0, 1, engine: .poly)
+        choice("poly.noiseColor", "Color", "Mix", NoiseColor.self, engine: .poly)
+        num("poly.unison", "Unison", "Mix", 1, 8, int: true, engine: .poly, "Oscillator stacks per voice")
+        num("poly.unisonDetune", "Spread ct", "Mix", 0, 100, unit: "ct", engine: .poly)
+        num("poly.unisonSpread", "Stereo", "Mix", 0, 1, engine: .poly)
+        num("poly.drift", "Drift", "Mix", 0, 1, engine: .poly, "Analog drift: slow random pitch and cutoff wander per voice")
+        choice("poly.routing", "Routing", "Filters", PolyRouting.self, engine: .poly,
+               "series: mix → 2-pole → 4-pole; parallel: mix into both; split: osc 1 → 2-pole, osc 2/ring/noise → 4-pole")
+        choice("poly.svfMode", "2P Mode", "Filters", PolySVFMode.self, engine: .poly, "Response of the 2-pole state-variable filter")
+        for (key, name) in [("filter1", "2-Pole"), ("filter2", "4-Pole")] {
+            let p = "poly.\(key)"
+            num("\(p).cutoff", "\(name) Hz", "Filters", 20, 20000, unit: "Hz", log: true, engine: .poly)
+            num("\(p).resonance", "\(name) Res", "Filters", 0, 1, engine: .poly)
+            num("\(p).envAmount", "\(name) Env", "Filters", -8, 8, unit: "oct", engine: .poly, "Envelope 2 to cutoff, in octaves")
+            num("\(p).keyTrack", "\(name) Key", "Filters", 0, 1, engine: .poly)
+            num("\(p).velocity", "\(name) Vel", "Filters", 0, 4, unit: "oct", engine: .poly)
+            num("\(p).drive", "\(name) Drive", "Filters", 0, 1, engine: .poly)
+            num("\(p).level", "\(name) Out", "Filters", 0, 1, engine: .poly, "Output level (in series, the 2-pole's goes to the 4-pole)")
+        }
+        for (key, name) in [("env1", "Env 1 · Pitch/Mod"), ("env2", "Env 2 · Filter")] {
+            let p = "poly.\(key)"
+            num("\(p).delay", "Delay", name, 0, 5, unit: "s", engine: .poly)
+            num("\(p).attack", "Attack", name, 0.0005, 10, unit: "s", log: true, engine: .poly)
+            num("\(p).decay1", "Decay 1", name, 0.001, 20, unit: "s", log: true, engine: .poly)
+            num("\(p).breakpoint", "Break", name, 0, 1, engine: .poly, "Level the first decay falls to")
+            num("\(p).decay2", "Decay 2", name, 0.001, 20, unit: "s", log: true, engine: .poly)
+            num("\(p).sustain", "Sustain", name, 0, 1, engine: .poly)
+            num("\(p).release", "Release", name, 0.001, 20, unit: "s", log: true, engine: .poly)
+            num("\(p).velocity", "Vel", name, 0, 1, engine: .poly, "How much softer playing lowers the envelope")
+        }
+        num("poly.env1Osc1", "→ Osc 1", "Env 1 · Pitch/Mod", -24, 24, unit: "st", engine: .poly, "Envelope 1 to osc 1 pitch")
+        num("poly.env1Osc2", "→ Osc 2", "Env 1 · Pitch/Mod", -24, 24, unit: "st", engine: .poly, "Envelope 1 to osc 2 pitch")
+        num("poly.env1PW", "→ PW", "Env 1 · Pitch/Mod", -0.45, 0.45, engine: .poly, "Envelope 1 to both pulse widths")
+        num("poly.env1FM", "→ FM", "Env 1 · Pitch/Mod", -1, 1, engine: .poly, "Envelope 1 to linear FM depth")
+
+        // Piano
+        choice("piano.model", "Model", "Piano", PianoModel.self, engine: .piano,
+               "grand: concert grand; upright: shorter strings, boxier; felt: felt between hammer and strings; honkytonk: strings out of tune")
+        num("piano.hardness", "Hammer", "Piano", 0, 1, engine: .piano, "Felt hardness: brighter, harder attack")
+        num("piano.dynamics", "Dynamics", "Piano", 0, 1, engine: .piano, "How much harder playing brightens and louds the tone")
+        num("piano.brightness", "Bright", "Piano", 0, 1, engine: .piano, "Lid and mic brightness")
+        num("piano.decay", "Sustain", "Piano", 0.2, 3, log: true, engine: .piano, "Scales how long the strings ring (1 = natural)")
+        num("piano.damper", "Damper", "Piano", 0.03, 2, unit: "s", log: true, engine: .piano, "How quickly a released key's dampers stop the strings")
+        num("piano.pedal", "Pedal", "Pedals", 0, 1, engine: .piano, "Sustain pedal: 0 up, 1 down, between is half-pedal")
+        num("piano.sympathetic", "Sympath", "Pedals", 0, 1, engine: .piano, "Other strings ringing along (more with the pedal down)")
+        num("piano.stiffness", "Stiffness", "Strings", 0, 3, engine: .piano, "Inharmonicity of the strings (1 = natural)")
+        num("piano.unisonDetune", "Unison ct", "Strings", 0, 12, unit: "ct", engine: .piano, "Detuning between a note's two or three strings")
+        num("piano.stretch", "Stretch", "Strings", 0, 1.5, engine: .piano, "Stretched octave tuning")
+        num("piano.strikePoint", "Strike Pt", "Strings", 0.05, 0.3, engine: .piano, "Where the hammer hits the string (1/8 usual)")
+        num("piano.body", "Body", "Strings", 0, 1, engine: .piano, "Soundboard and case resonance")
+        num("piano.mechanics", "Mechanics", "Strings", 0, 1, engine: .piano, "Hammer thump and key noise")
+        num("piano.width", "Width", "Strings", 0, 1, engine: .piano, "Stereo spread across the keyboard")
+
+        // Electric piano
+        choice("epiano.model", "Model", "E-Piano", EPianoModel.self, engine: .epiano,
+               "suitcase: Rhodes Mk I Suitcase (round, stereo tremolo); stage: Mk I Stage (darker, barks); mk2: brighter; dyno: Dyno-modded, bell-heavy; wurlitzer: 200A reeds")
+        num("epiano.hardness", "Hammer", "E-Piano", 0, 1, engine: .epiano, "Hammer tip hardness: brighter, more percussive")
+        num("epiano.bell", "Bell", "E-Piano", 0, 1, engine: .epiano, "The tine's bell: its high partial that rings for a moment after the strike")
+        num("epiano.bark", "Bark", "E-Piano", 0, 1, engine: .epiano, "How hard the tines drive the pickups: growl when played hard")
+        num("epiano.voicing", "Voicing", "E-Piano", 0, 1, engine: .epiano, "Tine against pickup: 0 centred (hollow, nasal), 0.5 the sweet spot, 1 far off (pure, round)")
+        num("epiano.decay", "Sustain", "E-Piano", 0.2, 3, log: true, engine: .epiano, "Scales how long the tines ring (1 = natural)")
+        num("epiano.damper", "Damper", "E-Piano", 0.02, 1.5, unit: "s", log: true, engine: .epiano, "How quickly a released key is damped")
+        num("epiano.detune", "Tuning", "E-Piano", 0, 15, unit: "ct", engine: .epiano, "How far each tine strays from true pitch")
+        num("epiano.pedal", "Pedal", "Pedal & Amp", 0, 1, engine: .epiano, "Sustain pedal: 0 up, 1 down, between is half-pedal")
+        num("epiano.tremolo", "Tremolo", "Pedal & Amp", 0, 1, engine: .epiano, "Suitcase stereo tremolo (auto-pan); amplitude tremolo on the Wurlitzer")
+        num("epiano.tremoloRate", "Trem Hz", "Pedal & Amp", 0.1, 15, unit: "Hz", log: true, engine: .epiano)
+        num("epiano.tone", "Tone", "Pedal & Amp", 0, 1, engine: .epiano, "Preamp tone: darker below 0.5, brighter above")
+        num("epiano.drive", "Drive", "Pedal & Amp", 0, 1, engine: .epiano, "Preamp tube saturation")
+        num("epiano.mechanics", "Mechanics", "Pedal & Amp", 0, 1, engine: .epiano, "Hammer knock and damper noise")
+        num("epiano.width", "Width", "Pedal & Amp", 0, 1, engine: .epiano, "Stereo spread across the keys")
+
+        // Bass (Taurus-style)
+        choice("bass.osc1Wave", "Osc 1", "Oscillators", BassWave.self, engine: .bass)
+        choice("bass.osc2Wave", "Osc 2", "Oscillators", BassWave.self, engine: .bass)
+        num("bass.osc2Level", "Osc 2 Lvl", "Oscillators", 0, 1, engine: .bass)
+        num("bass.osc2Octave", "Osc 2 Oct", "Oscillators", -2, 1, int: true, engine: .bass)
+        num("bass.osc2Detune", "Beat", "Oscillators", -50, 50, unit: "ct", engine: .bass, "Osc 2 against osc 1: the slow beating of a two-VCO bass")
+        num("bass.pulseWidth", "PW", "Oscillators", 0.05, 0.95, engine: .bass)
+        num("bass.sub", "Sub", "Oscillators", 0, 1, engine: .bass, "Sine one octave below")
+        num("bass.unison", "Unison", "Oscillators", 1, 4, int: true, engine: .bass, "Detuned stacks per oscillator (Reese)")
+        num("bass.unisonDetune", "Spread ct", "Oscillators", 0, 100, unit: "ct", engine: .bass)
+        num("bass.drift", "Drift", "Oscillators", 0, 1, engine: .bass, "Slow pitch wander of the VCOs")
+        num("bass.cutoff", "Cutoff", "Ladder", 20, 8000, unit: "Hz", log: true, engine: .bass)
+        num("bass.resonance", "Emphasis", "Ladder", 0, 1, engine: .bass, "Resonance; near 1 the ladder self-oscillates")
+        num("bass.envAmount", "Contour", "Ladder", -4, 8, unit: "oct", engine: .bass, "Contour to cutoff, in octaves")
+        num("bass.keyTrack", "Key Trk", "Ladder", 0, 1, engine: .bass)
+        num("bass.velocity", "Vel Amt", "Ladder", 0, 4, unit: "oct", engine: .bass, "Velocity to cutoff, in octaves")
+        num("bass.drive", "Drive", "Ladder", 0, 1, engine: .bass, "Overdrive into the ladder")
+        num("bass.boost", "Boost", "Ladder", 0, 1, engine: .bass, "Low-end boost below about 100 Hz")
+        num("bass.attack", "Attack", "Contour", 0.0005, 10, unit: "s", log: true, engine: .bass)
+        num("bass.decay", "Decay", "Contour", 0.001, 20, unit: "s", log: true, engine: .bass)
+        num("bass.sustain", "Sustain", "Contour", 0, 1, engine: .bass)
+        num("bass.release", "Release", "Contour", 0.001, 20, unit: "s", log: true, engine: .bass)
+
         // Drums
+        choice("drums.kit", "Kit", "Kit", DrumKit.self, engine: .drums,
+               "electronic: drum machine; acoustic: modelled kit for breakbeats (heads, snare wires, real cymbals, ride bell 53, tambourine 54, shaker 70)")
+        num("drums.pitch", "Pitch", "Kit", -12, 12, unit: "st", engine: .drums, "Acoustic kit: whole-kit pitch, like a sped-up or slowed-down break")
+        num("drums.room", "Room", "Kit", 0, 1, engine: .drums, "Acoustic kit: the room around the kit")
+        num("drums.crunch", "Crunch", "Kit", 0, 1, engine: .drums, "Acoustic kit: old-sampler grit (12-bit, reduced rate)")
         num("drums.kickTune", "Kick Tune", "Kick", 30, 120, unit: "Hz", engine: .drums)
         num("drums.kickDecay", "Kick Decay", "Kick", 0.05, 2, unit: "s", log: true, engine: .drums)
         num("drums.kickPunch", "Punch", "Kick", 0, 1, engine: .drums, "Pitch sweep amount")
@@ -166,7 +290,7 @@ public enum SynthCatalog {
                 "Scaling at 1.0: pitch/osc2Pitch 12 st, cutoff 8 oct, resonance/volume/pan/wavetablePosition/fmAmount 1.0, pulseWidth 0.45, lfoRate 4 oct")
         }
         choice("voice.mode", "Mode", "Voice", VoiceMode.self)
-        num("voice.polyphony", "Voices", "Voice", 1, 16, int: true)
+        num("voice.polyphony", "Voices", "Voice", 1, 32, int: true)
         num("voice.glide", "Glide", "Voice", 0, 2, unit: "s")
         num("voice.level", "Level", "Voice", 0, 1)
         num("voice.velocitySens", "Vel Sens", "Voice", 0, 1)
@@ -298,7 +422,7 @@ public enum EffectCatalog {
         ("EQ and tone", [.parametric, .eq, .exciter, .autofilter]),
         ("Dynamics", [.compressor, .glue, .multiband, .deesser, .transient, .gate]),
         ("Saturation", [.tape, .drive, .bitcrush]),
-        ("Space and modulation", [.reverb, .delay, .chorus, .phaser, .width]),
+        ("Space and modulation", [.hall, .reverb, .delay, .chorus, .ensemble, .phaser, .width]),
         ("Glitch", [.glitch]),
         ("Master output", [.clipper, .limiter, .utility]),
     ]
@@ -326,6 +450,8 @@ public enum EffectCatalog {
         case .gate: return "Noise gate / expander with hold and hysteresis"
         case .clipper: return "Oversampled soft clipper: shaves peaks before the limiter"
         case .utility: return "Gain, balance, polarity flip, mono and DC filter"
+        case .hall: return "Lush hall reverb: modulated 8-line FDN with predelay, size, decay time, damping and diffusion (big pads, Rhodes, atmospheres)"
+        case .ensemble: return "String-machine ensemble: three swept delays with shimmer, wide and lush (Solina/Juno-style pads)"
         case .glitch: return "Beat-synced glitcher: stutter, reverse, tape stop, pitch, scatter, freeze, chop, crush, filter, dropout"
         case .plugin: return "An Audio Unit effect installed on this Mac (add_plugin, plugin_params)"
         case .native: return "A native Phase plugin (.phaseplugin) from list_plugins; pass plugin with its id or name"
@@ -349,6 +475,14 @@ public enum EffectCatalog {
             return [p("time", "Time", 0.0625, 4, 0.75, "beats", log: true, "Delay time in beats (0.75 = dotted eighth)"),
                     p("feedback", "Feedback", 0, 0.95, 0.4), p("tone", "Tone", 0, 1, 0.6), p("pingpong", "PingPong", 0, 1, 1, "", "0 = stereo, 1 = ping-pong"),
                     p("mix", "Mix", 0, 1, 0.3)]
+        case .hall:
+            return [p("predelay", "Predelay", 0, 200, 25, "ms"), p("size", "Size", 0, 1, 0.65), p("decay", "Decay", 0.3, 20, 3.5, "s", log: true, "Time for the tail to fall 60 dB"),
+                    p("damping", "Damping", 0, 1, 0.4, "", "How much faster the highs die away"), p("diffusion", "Diffusion", 0, 1, 0.75),
+                    p("modulation", "Mod", 0, 1, 0.4, "", "Slow chorusing of the tail"), p("lowcut", "Low cut", 20, 1000, 120, "Hz", log: true),
+                    p("width", "Width", 0, 1, 1), p("mix", "Mix", 0, 1, 0.3)]
+        case .ensemble:
+            return [p("rate", "Rate", 0.1, 3, 0.6, "Hz", log: true), p("depth", "Depth", 0, 1, 0.6), p("shimmer", "Shimmer", 0, 1, 0.4, "", "Faster vibrato on top"),
+                    p("mix", "Mix", 0, 1, 0.6)]
         case .reverb:
             return [p("size", "Size", 0, 1, 0.7), p("damping", "Damping", 0, 1, 0.5), p("width", "Width", 0, 1, 1), p("mix", "Mix", 0, 1, 0.3)]
         case .eq:

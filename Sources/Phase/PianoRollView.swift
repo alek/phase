@@ -5,21 +5,44 @@ private let keyWidth: CGFloat = 64
 private let topPitch = 108
 private let bottomPitch = 21
 
+/// The Notes tab: the piano roll (the default) or the selected track as sheet music with its
+/// chords. Either way it keeps up with the playhead.
 struct PianoRollView: View {
     @EnvironmentObject var studio: Studio
+    /// "roll" (piano roll) or "sheet" (chords over notation).
+    @AppStorage("notesView") private var view = "roll"
 
     var body: some View {
+        VStack(spacing: 0) {
+            if view == "sheet" {
+                SheetView(viewSwitch: AnyView(switcher))
+            } else {
+                roll
+            }
+        }
+        .background(ClipFollower())
+    }
+
+    /// "piano roll | sheet", in each view's toolbar.
+    var switcher: some View {
+        Segmented(items: ["roll", "sheet"], selection: view, title: { $0 == "roll" ? "piano roll" : "sheet" }) { view = $0 }
+            .fixedSize()
+            .help("Piano roll, or the track as sheet music with its chords")
+    }
+
+    @ViewBuilder private var roll: some View {
         if let id = studio.selectedClipID, let loc = studio.project.clipLocation(id: id) {
             let track = studio.project.tracks[loc.track]
             if track.clips[loc.clip].audio != nil {
                 AudioClipEditor(clip: track.clips[loc.clip], track: track)
                     .id(id)
             } else {
-                PianoRoll(clip: track.clips[loc.clip], track: track)
+                PianoRoll(clip: track.clips[loc.clip], track: track, viewSwitch: AnyView(switcher))
                     .id(id)
             }
         } else {
             VStack(spacing: 8) {
+                switcher.padding(.bottom, 10)
                 Text("No clip selected").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.ink)
                 Text("Select a clip, or double-click an empty lane to create one.").font(Theme.label(12)).foregroundStyle(Theme.ink2)
             }
@@ -37,6 +60,7 @@ struct PianoRoll: View {
     @EnvironmentObject var typing: MusicalTyping
     let clip: Clip
     let track: Track
+    var viewSwitch: AnyView? = nil
 
     @AppStorage("rollZoom") private var ppb: Double = 64
     @AppStorage("rollRowHeight") private var rowH: Double = 13
@@ -47,6 +71,12 @@ struct PianoRoll: View {
     @State private var editIndex = 0
     @State private var origin = Note(pitch: 60, start: 0, duration: 0.25)
     @State private var lastLength = 0.25
+    /// Notes placed together by the chord stamp, resized together.
+    @State private var stampIndices: [Int] = []
+    /// Chord quality the stamp places on each click ("" = single notes).
+    @AppStorage("rollChordStamp") private var stamp = ""
+    @AppStorage("rollChordStrip") private var showChords = true
+    @StateObject private var horizontal = HorizontalOffset()
 
     private var drums: Bool { track.patch.engine == .drums }
 
@@ -55,6 +85,10 @@ struct PianoRoll: View {
         VStack(spacing: 0) {
             toolbar
             Hairline()
+            if showChords && !drums {
+                chordStrip
+                Hairline()
+            }
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
@@ -65,8 +99,10 @@ struct PianoRoll: View {
                                     .gesture(editGesture)
                                 ClipPlayhead(clipStart: clip.start, clipLength: clip.length, ppb: ppb,
                                              height: CGFloat(topPitch - bottomPitch + 1) * rowH)
+                                RollFollower(clipStart: clip.start, clipLength: clip.length, ppb: ppb)
                             }
                             .frame(width: max(clip.length * ppb, 200), height: CGFloat(topPitch - bottomPitch + 1) * rowH)
+                            .background(ScrollWatcher(offset: horizontal))
                         }
                     }
                     .overlay(alignment: .topLeading) {
@@ -102,6 +138,7 @@ struct PianoRoll: View {
 
     private var toolbarRow: some View {
         HStack(spacing: 14) {
+            if let viewSwitch { viewSwitch }
             Text(clip.name).font(Theme.title(13)).foregroundStyle(Theme.ink).lineLimit(1)
             labeled("length") {
                 DragNumber(value: clip.length, range: 1...512, step: 1, format: "%.0f beats", font: Theme.value(12)) { v in
@@ -135,6 +172,7 @@ struct PianoRoll: View {
             .buttonStyle(.plain)
             .fixedSize()
             if !drums {
+                chordStampMenu
                 developMenu
                 harmonyControls
             }
@@ -149,6 +187,65 @@ struct PianoRoll: View {
                 .help("Zoom")
         }
         .padding(.horizontal, 14)
+    }
+
+    static let stampQualities: [(String, String)] = [
+        ("Major", ""), ("Minor", "m"), ("7", "7"), ("maj7", "maj7"), ("m7", "m7"), ("m7♭5", "m7b5"), ("dim7", "dim7"),
+        ("sus2", "sus2"), ("sus4", "sus4"), ("7sus4", "7sus4"), ("add9", "add9"), ("6", "6"), ("m6", "m6"), ("6/9", "6/9"),
+        ("9", "9"), ("maj9", "maj9"), ("m9", "m9"), ("11", "11"), ("m11", "m11"), ("13", "13"), ("maj13", "maj13"), ("m13", "m13"),
+        ("7♭9", "7b9"), ("7♯9", "7#9"), ("aug", "aug"),
+    ]
+
+    /// The chord stamp: a click places a whole chord of this quality, rooted on the clicked note.
+    private var chordStampMenu: some View {
+        Menu {
+            Button(stamp.isEmpty ? "✓ Single Notes" : "Single Notes") { stamp = "" }
+            Divider()
+            ForEach(Self.stampQualities, id: \.1) { label, q in
+                Button((stamp == q ? "✓ " : "") + label) { stamp = q }
+            }
+            Divider()
+            Button(showChords ? "Hide Chord Strip" : "Show Chord Strip") { showChords.toggle() }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "pianokeys")
+                Text(stamp.isEmpty ? "Chord" : "Chord: " + (Self.stampQualities.first { $0.1 == stamp }?.0 ?? stamp))
+            }
+            .font(Theme.label(12)).foregroundStyle(stamp.isEmpty ? Theme.ink : .white)
+            .padding(.horizontal, 12).frame(height: 24)
+            .background(Capsule().fill(stamp.isEmpty ? Theme.inset : Theme.accent))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Chord stamp: pick a chord quality and each click places the whole chord, rooted on the note you click")
+    }
+
+    /// The song's chords over this clip, scrolled with the grid.
+    private var chordStrip: some View {
+        let reading = ChordCache.shared.song(studio.project)
+        return HStack(spacing: 0) {
+            Text("chords").font(Theme.label(10)).foregroundStyle(Theme.ink3)
+                .frame(width: keyWidth, alignment: .center)
+                .overlay(alignment: .trailing) { Hairline(vertical: true) }
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        ChordStrip(reading: reading, ppb: ppb, origin: clip.start, height: 24)
+                        ChordCursor(reading: reading, ppb: ppb, origin: clip.start, height: 24)
+                    }
+                    .frame(width: max(clip.length * ppb, 200), height: 24, alignment: .topLeading)
+                    .offset(x: -horizontal.x)
+                    .contentShape(Rectangle())
+                    .onClicks(single: { loc in
+                        let beat = clip.start + loc.x / ppb
+                        if let s = reading.span(at: beat) { studio.seek(s.start) }
+                    })
+                }
+                .clipped()
+        }
+        .frame(height: 24)
+        .background(Theme.body)
+        .help("The song's chords (every audible track) over this clip. Click one to play from it.")
     }
 
     /// Motif development on the whole clip: append a variation, turn it into a pulse, shape dynamics.
@@ -353,10 +450,17 @@ struct PianoRoll: View {
                         // A key-locked track takes the nearest note in key.
                         let pitch = studio.project.constrain(topPitch - Int(g.startLocation.y / rowH), at: clip.start + start, track: track)
                         origin = Note(pitch: pitch, start: start, duration: lastLength, velocity: newVelocity)
-                        base.append(origin)
-                        editIndex = base.count - 1
+                        let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+                        let chord = stamp.isEmpty || drums ? [pitch]
+                            : ((try? MusicTheory.chordPitches(names[pitch % 12] + stamp, octave: pitch / 12 - 1)) ?? [pitch]).filter { $0 <= topPitch }
+                        stampIndices = []
+                        for p in chord {
+                            base.append(Note(pitch: p, start: start, duration: lastLength, velocity: newVelocity))
+                            stampIndices.append(base.count - 1)
+                        }
+                        editIndex = stampIndices.first ?? base.count - 1
                         mode = .create
-                        studio.audition(track: track.id, notes: [(0, pitch, newVelocity, 0.25)])
+                        studio.audition(track: track.id, notes: chord.map { (0, $0, newVelocity, 0.35) })
                         write(base)
                     }
                     return
@@ -375,6 +479,9 @@ struct PianoRoll: View {
                 case .resize, .create:
                     let end = origin.start + origin.duration + g.translation.width / ppb
                     n.duration = max(grid, ((end - origin.start) / grid).rounded() * grid)
+                    if mode == .create {
+                        for i in stampIndices where i < notes.count { notes[i].duration = n.duration }
+                    }
                 }
                 notes[editIndex] = n
                 write(notes)
@@ -395,6 +502,54 @@ struct PianoRoll: View {
 
     private func write(_ notes: [Note]) {
         try? studio.editNotes(clip: clip.id, coalesce: "roll-\(clip.id)") { list, _ in list = notes }
+    }
+}
+
+/// While following, keeps the Notes tab on the clip under the playhead: when the tab opens,
+/// and when playback (or a click elsewhere) moves the playhead into another clip of the track.
+struct ClipFollower: View {
+    @EnvironmentObject var studio: Studio
+    @EnvironmentObject var live: LiveState
+    @AppStorage("followPlayhead") private var follow = true
+    @State private var track: String?
+
+    var body: some View {
+        let target = clipUnderPlayhead()
+        Color.clear
+            .onAppear {
+                track = studio.selectedTrackID
+                if let target, follow { studio.selectedClipID = target }
+            }
+            .onValueChange(of: target) { t in
+                // Picking another track or clip isn't the playhead moving: leave that choice alone.
+                guard track == studio.selectedTrackID else { track = studio.selectedTrackID; return }
+                guard follow, let t, t != studio.selectedClipID else { return }
+                studio.selectedClipID = t
+            }
+    }
+
+    private func clipUnderPlayhead() -> String? {
+        guard let t = studio.selectedTrack, !t.isAudio else { return nil }
+        let b = live.beat
+        return t.clips.first { $0.audio == nil && $0.start <= b + 1e-6 && $0.end > b + 1e-6 }?.id
+    }
+}
+
+/// Scrolls the piano roll sideways to keep the playhead in view: while playing, and once when
+/// the roll opens with the playhead in the clip.
+struct RollFollower: View {
+    @EnvironmentObject var live: LiveState
+    @AppStorage("followPlayhead") private var follow = true
+    @State private var opened = false
+    let clipStart: Double
+    let clipLength: Double
+    let ppb: Double
+
+    var body: some View {
+        let inside = live.beat >= clipStart && live.beat <= clipStart + clipLength
+        FollowScroller(x: max(0, live.beat - clipStart) * ppb, active: follow && inside && (live.isPlaying || !opened))
+            .allowsHitTesting(false)
+            .onAppear { DispatchQueue.main.async { opened = true } }
     }
 }
 

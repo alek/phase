@@ -56,7 +56,15 @@ public final class MCPTools {
     public static let instructions = """
     Phase is a native macOS synthesizer studio. You control it completely through these tools; the user hears the result live.
 
-    Model: a project has a tempo and tracks. Each track has one synth (engine: analog, wavetable, fm, additive, pluck, modal, drums), \
+    Model: a project has a tempo and tracks. Each track has one synth (engine: analog, wavetable, fm, additive, pluck, modal, drums, poly, piano, epiano, bass), \
+    for a realistic acoustic piano use engine piano (presets Concert Grand, Upright Piano…; piano.pedal holds the sustain pedal), \
+    for Rhodes or Wurlitzer use engine epiano (presets Suitcase Rhodes, Lush Rhodes, Stage Rhodes, Dyno Rhodes, Wurlitzer; epiano.pedal, epiano.tremolo; \
+    play it with velocity, the bark comes with harder notes), for a fat Moog Taurus-style bass use engine bass (presets Taurus Bass, Taurus Pedal, \
+    Rolling Sub, Reese Bass, Deep Sub, Moog Pluck Bass; voice.mode mono/legato), for breakbeats use drums with drums.kit acoustic \
+    (presets Break Kit, Amen Kit, Think Kit, Jazz Kit: ghost snares at low velocity, ride 51, ride bell 53, tambourine 54, shaker 70; \
+    drums.pitch, drums.crunch for the sampled-break sound). Lush spaces: the hall effect (long modulated reverb) and ensemble (string-machine chorus). \
+    get_chords reads the song's chords as a lead sheet would show them. \
+    new_project with template 'Atmospheric Drum & Bass' starts an LTJ Bukem-style sketch to build on. \
     insert effects, and clips placed on a beat timeline. Clips hold notes. All times are in BEATS (quarter notes in 4/4); \
     a 4/4 bar is 4 beats. Note starts are relative to their clip. Pitches are MIDI numbers (60 = C4) or names ("C4", "F#3").
 
@@ -387,8 +395,17 @@ public final class MCPTools {
         }
 
         // ---- Project
-        tool("new_project", "Start a new, empty project (no tracks). The previous project is discarded unless saved.",
-             O(["name": S("Project name"), "tempo": N("BPM, default 120"), "beats_per_bar": I("Time signature numerator, default 4")])) { a in
+        tool("new_project", "Start a new, empty project (no tracks), or one from a template. The previous project is discarded unless saved.",
+             O(["name": S("Project name"), "tempo": N("BPM, default 120"), "beats_per_bar": I("Time signature numerator, default 4"),
+                "template": S("Start from a template instead of empty: " + Studio.templates.map { "'\($0.name)' (\($0.summary))" }.joined(separator: "; "))])) { a in
+            if let name = a.str("template") {
+                guard let t = Studio.template(named: name) else {
+                    throw ParamError("Unknown template '\(name)'. Templates: " + Studio.templates.map(\.name).joined(separator: ", "))
+                }
+                s.newProject(template: t)
+                if let v = a.str("name") { s.mutate { $0.name = v } }
+                return self.projectJSON(notes: false)
+            }
             s.newProject(name: a.str("name") ?? "Untitled", tempo: a.num("tempo") ?? 120)
             if let b = a.int("beats_per_bar") { s.mutate { $0.beatsPerBar = max(1, min(b, 16)); $0.loopEnd = Double($0.beatsPerBar * 4) } }
             return self.projectJSON(notes: false)
@@ -1149,6 +1166,29 @@ public final class MCPTools {
              O(["from": N("First song beat (default 0)"), "to": N("Last song beat (default: end of the last clip)"),
                 "step": N("Beats per step (default one bar)"), "track": S("Track id or name: also report the harmony under this part")]), readOnly: true) { a in
             try self.analyzeHarmony(a)
+        }
+
+        tool("get_chords", """
+            The chords of the song as a musician would write them on a lead sheet (Fm9, Dbmaj9, G7(b9), C/E), read from the notes: \
+            every audible pitched track together, or one track's own. Each span has its start and end beat, bars and the symbol spelled \
+            in the song's key. The same chords show in the arrangement's chord lane and on the Sheet tab.
+            """,
+             O(["track": S("Track id or name: only that track's chords (default: the whole song)"),
+                "from": N("First beat (default 0)"), "to": N("Last beat (default: end of the song)")]), readOnly: true) { a in
+            let p = s.project
+            let id = try a["track"].map { p.tracks[try s.trackIndex($0)].id }
+            let spans = p.chordSpans(track: id, from: max(0, a.num("from") ?? 0), to: a.num("to"))
+            var all = Track(id: "song", name: "song", colorIndex: 0)
+            all.clips = p.tracks.filter { $0.patch.engine != .drums && !$0.isAudio && !$0.mute }.flatMap(\.clips)
+            let key = HarmonicSpace.keys(of: all, limit: 1).first?.scale
+            let meter = p.meterMap
+            func bar(_ b: Double) -> Int { (meter.bars(from: 0, to: b + 1e-6).last?.index ?? 0) + 1 }
+            return ["song_key": key?.spelledName ?? NSNull(),
+                    "chords": spans.map { sp -> JSONDict in
+                        var d: JSONDict = ["from_beat": r4(sp.start), "to_beat": r4(sp.end), "bar": bar(sp.start), "chord": sp.chord.symbol(in: key)]
+                        if let k = key { d["numeral"] = HarmonicSpace.numeral(of: HarmonicSpace.Chord(root: sp.chord.root, quality: HarmonicSpace.qualities[sp.chord.quality.hasPrefix("m") && !sp.chord.quality.hasPrefix("maj") ? 1 : 0]), in: k) }
+                        return d
+                    }] as JSONDict
         }
 
         tool("get_fretboard", "What the Harmony tab's fretboard shows now: the track, instrument and tuning, the chord, the scale and where it came from, chord tones, scale tones and avoid notes, labels, whether it follows playback, and the track's harmony chart.",

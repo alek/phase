@@ -50,6 +50,10 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
     case parametric, multiband, glue, deesser, tape, exciter, transient, gate, clipper, utility
     /// Beat-synced buffer glitcher: stutter, reverse, tape stop, scatter, freeze, chop, crush.
     case glitch
+    /// Lush modulated FDN hall reverb with predelay and long tails.
+    case hall
+    /// String-machine ensemble chorus (three swept delays).
+    case ensemble
     /// An Audio Unit effect installed on the Mac (`EffectSlot.plugin`).
     case plugin
     /// A native Phase plugin (.phaseplugin, `EffectSlot.native`); params are keyed by its param ids.

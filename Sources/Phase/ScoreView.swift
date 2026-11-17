@@ -479,7 +479,8 @@ struct ScoreRenderer {
     }
 
     /// Notes, rests, beams and ties of one staff within `range`.
-    func staff(_ s: ScoreStaff, bottom: CGFloat, x: (Double) -> CGFloat, ppb: Double, range: ClosedRange<CGFloat>, selectedClip: String?) {
+    /// `exact` draws only events starting inside `range` (a line of a wrapped sheet), not a margin past it.
+    func staff(_ s: ScoreStaff, bottom: CGFloat, x: (Double) -> CGFloat, ppb: Double, range: ClosedRange<CGFloat>, selectedClip: String?, exact: Bool = false) {
         let headW = g * 1.3
         let stemLen = g * 3.4
         // Head center, stem side and stem tip for each note event.
@@ -491,7 +492,11 @@ struct ScoreRenderer {
 
         for (i, e) in s.events.enumerated() {
             let ex = x(e.start)
-            guard ex + e.value * ppb >= range.lowerBound - 40, ex <= range.upperBound + 40 else { continue }
+            if exact {
+                guard ex >= range.lowerBound - 0.5, ex < range.upperBound - 0.5 else { continue }
+            } else {
+                guard ex + e.value * ppb >= range.lowerBound - 40, ex <= range.upperBound + 40 else { continue }
+            }
             if e.isRest { rest(e, x: ex, width: e.value * ppb, bottom: bottom); continue }
             let color = e.clip == selectedClip && selectedClip != nil ? Theme.accent : ink
             let pos = s.positions[i]

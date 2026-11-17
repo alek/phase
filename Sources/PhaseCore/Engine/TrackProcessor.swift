@@ -2,7 +2,7 @@ import Foundation
 
 /// Audio-thread state for one track: voice allocation, sequencer cursor, insert effects.
 final class TrackProcessor {
-    static let maxVoices = 16
+    static let maxVoices = 32
 
     let id: String
     var patch: SynthPatch
@@ -33,6 +33,12 @@ final class TrackProcessor {
     var pluginHeld: [(tag: Int, pitch: Int)] = []
     var tempo = 120.0
 
+    /// Sympathetic strings and soundboard, shared by a piano track's voices.
+    let pianoResonance = PianoResonance()
+    /// Electric piano preamp, tremolo and speaker.
+    let epianoAmp = EPianoAmp()
+    /// Acoustic kit room and sampler crunch (made on first use).
+    var kitRoom: KitRoom?
     let mixL = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
     let mixR = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
 
@@ -65,6 +71,8 @@ final class TrackProcessor {
         patch = t.patch
         tempo = ctx.tempo
         loadInstrument(ctx: ctx)
+        if patch.engine == .drums && patch.drums.kit == .acoustic && kitRoom == nil { kitRoom = KitRoom(sr: ctx.sampleRate) }
+        if patch.engine == .piano { pianoResonance.prepare(model: patch.piano.model, sr: ctx.sampleRate) }
         events = t.events
         audioClips = t.audioClips
         seek(beat)
@@ -166,7 +174,9 @@ final class TrackProcessor {
             return tag
         }
 
-        if patch.engine == .drums, DrumPiece.forNote(pitch).isHat {
+        if patch.engine == .drums, patch.drums.kit == .acoustic, KitPiece.forNote(pitch).isHat {
+            for v in voices where v.active && KitPiece.forNote(v.pitch) == .openHat { v.kit.chokeNow() }
+        } else if patch.engine == .drums, DrumPiece.forNote(pitch).isHat {
             for v in voices where v.active && DrumPiece.forNote(v.pitch) == .openHat { v.drum.chokeNow() }
         } else if patch.engine != .drums {
             for v in voices where v.active && !v.released && v.pitch == pitch { v.release(engine: patch.engine) }
@@ -291,6 +301,11 @@ final class TrackProcessor {
         for i in 0..<n { mixL[i] = 0; mixR[i] = 0 }
         for v in voices where v.active {
             v.render(n, patch: patch, ctx: ctx, outL: mixL, outR: mixR)
+        }
+        if patch.engine == .piano { pianoResonance.process(mixL, mixR, n, p: patch.piano, sr: ctx.sampleRate) }
+        if patch.engine == .epiano { epianoAmp.process(mixL, mixR, n, p: patch.epiano, sr: ctx.sampleRate) }
+        if patch.engine == .drums && patch.drums.kit == .acoustic {
+            kitRoom?.process(mixL, mixR, n, p: patch.drums, sr: ctx.sampleRate)
         }
         if let inst = instrument {
             inst.transport(tempo: tempo, beat: audioBeat)
