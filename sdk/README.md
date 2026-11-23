@@ -14,6 +14,10 @@ sdk/
   Makefile                 builds universal .phaseplugin bundles
 ```
 
+The instruments that come with Phase live in [`../plugins`](../plugins) and use the same
+interface: `make -C sdk SRC=../plugins PLUGINS="phyllotaxis sieve"` builds those, and the app build puts
+them all in `Phase.app/Contents/PlugIns`, which Phase searches first.
+
 ## Build and install
 
 You need the Xcode command line tools (`xcode-select --install`).
@@ -60,6 +64,23 @@ change:
 | `process(self, left, right, frames)` | every block, at most `max_frames` (32 today) | Effects work in place. Instruments **overwrite** both buffers with their output. |
 | `note_on` / `note_off` / `all_notes_off` | instruments only | Delivered before the `process` call of the block they fall in. MIDI pitch, velocity 0–1. A pitch can be struck again before release, and `note_off` releases every voice on it. |
 | `set_transport(self, tempo, beat, playing)` | optional, before each `process` | Song tempo in BPM, the transport position in beats at the block's first frame, and whether it's playing. Use it for tempo-synced effects. |
+
+### Sections, the compact view and pictures
+
+These are optional, and plugins without them work as before.
+
+- **`param_groups`**: one section name per parameter. Phase's full view groups the parameters under these names.
+- **`PHASE_PARAM_MAIN`** (in a parameter's `flags`): the parameter also shows in the compact view, in
+  the Synth tab, next to the picture. Pick the handful you reach for most.
+- **`draw(params, beat, playing, items, max_items)`**: the plugin's picture, as dots, lines and rings
+  (`PhaseDrawItem`) in a square from -1 to 1, y up. A negative `hue` uses the track's colour.
+  Phase calls it on the main thread whenever the playhead moves, **without an instance**, so the
+  picture must follow from the parameter values (passed by index) and the position alone. A
+  plugin that sequences itself from the transport (see `set_transport`) can then draw exactly
+  what it plays. `plugins/phyllotaxis` is a complete example; `plugins/sieve`, `gas` and `arbor` follow the same pattern, and `plugins/gendy` is a playable instrument that draws.
+
+These fields come after `set_transport` in the descriptor. Phase reads them only when
+`struct_size` covers them, so libraries built against the earlier header still load.
 
 ### Real-time rules
 

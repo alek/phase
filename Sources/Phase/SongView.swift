@@ -697,7 +697,6 @@ private struct KeyGraphCanvas: View {
         .padding(.horizontal, 10).frame(height: 26)
         .background(Capsule().fill(on ? color : Theme.surface))
         .overlay(Capsule().stroke(isCurrent ? Theme.accent : color.opacity(0.8), lineWidth: isCurrent ? 2.5 : 1.2))
-        .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
         .help(isCurrent ? "\(n.key): the key at the playhead" : n.key)
     }
 }

@@ -334,7 +334,7 @@ struct Segmented<T: Hashable>: View {
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surface)
-                                    .shadow(color: .black.opacity(0.08), radius: 1, y: 0.5)
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.line, lineWidth: 1))
                                     .matchedGeometryEffect(id: "seg", in: ns)
                             }
                         }

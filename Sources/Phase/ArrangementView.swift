@@ -820,21 +820,41 @@ private struct PlayheadFollower: View {
     }
 }
 
+/// Scrolling by hand while following parks the follower: the view stays where you put it
+/// until the playhead comes back into view (or playback restarts), then following resumes.
 struct FollowScroller: NSViewRepresentable {
     let x: Double
     let active: Bool
 
+    final class Coordinator {
+        /// Where the follower last left the view; a different position means the user scrolled.
+        var expected: CGFloat?
+        var parked = false
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
 
     func updateNSView(_ view: NSView, context: Context) {
-        guard active, let scroll = view.enclosingScrollView else { return }
+        let c = context.coordinator
+        guard active, let scroll = view.enclosingScrollView else {
+            c.expected = nil; c.parked = false
+            return
+        }
         let clip = scroll.contentView
         let visible = clip.bounds
         guard visible.width > 40 else { return }
-        if x > visible.maxX - 24 || x < visible.minX {
+        if let e = c.expected, abs(visible.origin.x - e) > 1 { c.parked = true }
+        c.expected = visible.origin.x
+        let inView = x >= visible.minX && x <= visible.maxX - 24
+        if c.parked {
+            guard inView else { return }
+            c.parked = false
+        }
+        if !inView {
             let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - visible.width)
             clip.setBoundsOrigin(NSPoint(x: min(max(0, x - 32), maxX), y: visible.origin.y))
             scroll.reflectScrolledClipView(clip)
+            c.expected = clip.bounds.origin.x
         }
     }
 }
@@ -947,10 +967,9 @@ struct ClipView: View {
         }
         .clipShape(shape)
         .overlay {
-            if selected { shape.inset(by: -2.5).stroke(Theme.ink, lineWidth: 1.5) }
+            if selected || drag != .zero { shape.inset(by: -2.5).stroke(Theme.ink, lineWidth: 1.5) }
         }
         .frame(width: max(clip.length * ppb - 3, 6), height: rowHeight - 12)
-        .shadow(color: .black.opacity(drag == .zero ? 0 : 0.18), radius: 8, y: 4)
         .offset(x: clip.start * ppb + 1.5 + snappedDX, y: 6 + drag.height)
         .zIndex(drag == .zero ? 0 : 1)
         .gesture(

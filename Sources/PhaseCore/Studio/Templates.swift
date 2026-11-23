@@ -12,6 +12,9 @@ extension Studio {
         ProjectTemplate(name: "Atmospheric Drum & Bass",
                         summary: "170 BPM, F minor, LTJ Bukem-style: lush Rhodes, string machine and choir in a big hall, a rolling Taurus-style sub, a crunchy acoustic break, ride and shaker. 16-bar intro, then the drop.",
                         build: atmosphericDnB),
+        ProjectTemplate(name: "Nephos",
+                        summary: "Stochastic music for the five instruments that come with Phase, after Xenakis: a gas of glissandi, sieve rhythms on mistuned metal, trees of glissandi, dynamic stochastic synthesis and a sunflower of glass. All its pitches are one sieve. Six sections, about five and a half minutes.",
+                        build: nephos),
     ]
 
     nonisolated public static func template(named name: String) -> ProjectTemplate? {

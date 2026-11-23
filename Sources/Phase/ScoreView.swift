@@ -211,7 +211,8 @@ private struct StickyClef: View {
             }
         }
         .frame(width: width, height: metrics.height)
-        .background(LinearGradient(colors: [Theme.surface, Theme.surface, Theme.surface.opacity(0)], startPoint: .leading, endPoint: .trailing))
+        .background(Theme.surface)
+        .overlay(alignment: .trailing) { Hairline(vertical: true) }
     }
 }
 

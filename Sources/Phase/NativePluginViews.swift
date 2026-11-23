@@ -84,8 +84,10 @@ struct InstrumentPluginMenu: View {
     }
 }
 
-/// An instrument plugin's parameters, as knobs.
+/// An instrument plugin's parameters, as knobs (menus for choices). A plugin that draws itself
+/// shows its picture beside its main parameters instead, with a button to open it full size.
 struct InstrumentPluginPanel: View {
+    @EnvironmentObject var model: AppModel
     @EnvironmentObject var studio: Studio
     let index: Int
     let track: Track
@@ -96,21 +98,7 @@ struct InstrumentPluginPanel: View {
         let plugin = ext.flatMap { NativePlugins.shared.plugin(id: $0.plugin) }
         PanelSection(title: plugin?.name ?? "Plugin", accent: color) {
             if let plugin, let ext {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text([plugin.vendor, plugin.version.isEmpty ? "" : "v\(plugin.version)", plugin.summary].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(Theme.label(11)).foregroundStyle(Theme.ink3).fixedSize(horizontal: false, vertical: true)
-                    KnobRows(spacing: 4, rowSpacing: 8) {
-                        ForEach(plugin.params) { p in
-                            Knob(label: p.name, value: ext.params[p.id] ?? p.defaultValue,
-                                 mapping: ValueMapping(min: p.min, max: p.max, log: p.log && p.min > 0),
-                                 unit: p.unit, defaultValue: p.defaultValue, color: color) { v in
-                                try? studio.setInstrumentParams(index, [p.id: v], coalesce: "\(track.id)-plugin-\(p.id)")
-                            }
-                            .help(help(p))
-                        }
-                    }
-                }
-                .frame(minWidth: 300, alignment: .leading)
+                if plugin.draws { compact(plugin, ext) } else { knobs(plugin, ext, plugin.params) }
             } else {
                 Label("The instrument plugin \(ext?.plugin ?? "") isn't installed, so this track is silent.", systemImage: "exclamationmark.triangle.fill")
                     .font(Theme.label(11)).foregroundStyle(Theme.red)
@@ -119,7 +107,57 @@ struct InstrumentPluginPanel: View {
         }
     }
 
-    private func help(_ p: NativeParam) -> String {
+    private func credits(_ plugin: NativePlugin) -> some View {
+        Text([plugin.vendor, plugin.version.isEmpty ? "" : "v\(plugin.version)", plugin.summary].filter { !$0.isEmpty }.joined(separator: " · "))
+            .font(Theme.label(11)).foregroundStyle(Theme.ink3).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func knobs(_ plugin: NativePlugin, _ ext: ExternalInstrument, _ params: [NativeParam]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            credits(plugin)
+            KnobRows(spacing: 4, rowSpacing: 8) {
+                ForEach(params) { p in
+                    PluginParamControl(index: index, trackID: track.id, param: p, value: ext.params[p.id] ?? p.defaultValue, color: color)
+                }
+            }
+        }
+        .frame(minWidth: 300, alignment: .leading)
+    }
+
+    /// The picture, the main parameters, and the way to the full view.
+    private func compact(_ plugin: NativePlugin, _ ext: ExternalInstrument) -> some View {
+        let main = plugin.params.filter(\.main)
+        return HStack(alignment: .top, spacing: 16) {
+            LivePluginPicture(plugin: plugin, params: ext.params, color: color)
+                .frame(width: 196, height: 196)
+                .onTapGesture(count: 2) { model.pluginStage = track.id }
+                .help("Double-click to open \(plugin.name) full size")
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    credits(plugin).frame(maxWidth: 320, alignment: .leading)
+                    Spacer(minLength: 0)
+                    Button { model.pluginStage = track.id } label: {
+                        Label("Open", systemImage: "arrow.up.left.and.arrow.down.right").font(Theme.label(12)).foregroundStyle(Theme.ink)
+                            .padding(.horizontal, 12).frame(height: 26)
+                            .background(Capsule().fill(Theme.inset))
+                    }
+                    .buttonStyle(.plain).fixedSize()
+                    .help("Every parameter, with the picture as big as the window")
+                }
+                KnobRows(spacing: 4, rowSpacing: 8) {
+                    ForEach(main.isEmpty ? plugin.params : main) { p in
+                        PluginParamControl(index: index, trackID: track.id, param: p, value: ext.params[p.id] ?? p.defaultValue, color: color)
+                    }
+                }
+                if !main.isEmpty && main.count < plugin.params.count {
+                    Text("\(plugin.params.count - main.count) more in the full view").font(Theme.label(10)).foregroundStyle(Theme.ink3)
+                }
+            }
+            .frame(minWidth: 330, alignment: .leading)
+        }
+    }
+
+    static func help(_ p: NativeParam) -> String {
         let choices = p.labels.isEmpty ? "" : p.labels.enumerated()
             .map { "\(String(format: "%g", p.min + Double($0.offset) * max(p.step, 1))) \($0.element)" }.joined(separator: ", ")
         return [p.help.isEmpty ? p.name : p.help, choices].filter { !$0.isEmpty }.joined(separator: ". ")

@@ -3,8 +3,11 @@
 #   make install      copy them to ~/Library/Application Support/Phase/Plugins
 #   make clean
 # Add your own plugin by adding its folder name to PLUGINS (sources: <name>/*.c, *.cpp).
+# SRC is the folder plugin folders are in: make SRC=../plugins PLUGINS=phyllotaxis builds the
+# instruments that come with Phase.
 
-PLUGINS  := wavefolder tines template
+PLUGINS  ?= wavefolder tines template
+SRC      ?= examples
 BUILD    ?= build
 CC       ?= clang
 CXX      ?= clang++
@@ -20,7 +23,7 @@ BUNDLES := $(foreach p,$(PLUGINS),$(BUILD)/$(call cap,$(p)).phaseplugin)
 all: $(BUNDLES)
 
 $(BUILD)/%.phaseplugin: FORCE
-	@name=$*; src=examples/$$(echo $$name | tr 'A-Z' 'a-z'); \
+	@name=$*; src=$(SRC)/$$(echo $$name | tr 'A-Z' 'a-z'); \
 	mkdir -p "$@/Contents/MacOS"; \
 	srcs=$$(ls $$src/*.c $$src/*.cpp 2>/dev/null); \
 	echo "  $$name.phaseplugin"; \

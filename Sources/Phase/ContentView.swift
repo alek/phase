@@ -9,16 +9,32 @@ struct ContentView: View {
         VStack(spacing: 0) {
             TransportBar()
             Hairline()
-            VSplitView {
-                ArrangementView()
-                    .frame(minHeight: 200, idealHeight: 320)
-                EditorPane()
-                    .frame(minHeight: 280, idealHeight: 430)
+            if let stage = pluginStage {
+                PluginStageView(index: stage.index, track: stage.track, plugin: stage.plugin)
+            } else {
+                VSplitView {
+                    ArrangementView()
+                        .frame(minHeight: 200, idealHeight: 320)
+                    EditorPane()
+                        .frame(minHeight: 280, idealHeight: 430)
+                }
             }
         }
         .background(Theme.body)
         .tint(Theme.ink)
         .ignoresSafeArea(.container, edges: .top)
+    }
+}
+
+extension ContentView {
+    /// The track whose plugin is open full size, while it still plays a plugin that draws.
+    private var pluginStage: (index: Int, track: Track, plugin: NativePlugin)? {
+        // Dev aid: PHASE_PLUGIN_STAGE=1 opens the selected track's plugin full size.
+        let dev = ProcessInfo.processInfo.environment["PHASE_PLUGIN_STAGE"] != nil ? studio.selectedTrackID : nil
+        guard let id = model.pluginStage ?? dev, let i = studio.project.trackIndex(id: id) else { return nil }
+        let t = studio.project.tracks[i]
+        guard t.patch.engine == .external, let p = t.patch.external.flatMap({ NativePlugins.shared.plugin(id: $0.plugin) }) else { return nil }
+        return (i, t, p)
     }
 }
 

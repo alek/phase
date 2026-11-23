@@ -66,6 +66,8 @@ final class AppModel: ObservableObject {
     /// Section picked on the timeline's section lane or in the song tab.
     @Published var selectedSectionID: String?
     @Published var exportMessage: String?
+    /// Track whose instrument plugin fills the window (its full view), if any.
+    @Published var pluginStage: String?
     let typing = MusicalTyping()
     let harmony = HarmonyModel()
     /// The Claude window on macOS 12–14 (newer systems use a SwiftUI Window scene).

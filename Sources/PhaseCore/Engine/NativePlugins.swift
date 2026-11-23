@@ -15,6 +15,10 @@ public struct NativeParam: Sendable, Identifiable {
     /// One per step from min to max, for choice parameters.
     public let labels: [String]
     public let help: String
+    /// Section in the plugin's full view ("" when the plugin doesn't group its parameters).
+    public let group: String
+    /// Shown in the compact view too.
+    public let main: Bool
 
     public func clamp(_ v: Double) -> Double {
         var x = Swift.min(Swift.max(v, min), max)
@@ -45,11 +49,11 @@ public final class NativePlugin: @unchecked Sendable, Identifiable {
     public let params: [NativeParam]
     /// The library it came from.
     public let path: String
-    let desc: UnsafePointer<PhasePluginDescriptor>
+    /// The descriptor, with fields past its struct_size zeroed.
+    let d: PhasePluginDescriptor
 
-    init(desc: UnsafePointer<PhasePluginDescriptor>, kind: Kind, path: String) {
-        let d = desc.pointee
-        self.desc = desc
+    init(desc d: PhasePluginDescriptor, kind: Kind, path: String) {
+        self.d = d
         self.kind = kind
         self.path = path
         id = String(cString: d.id)
@@ -57,6 +61,7 @@ public final class NativePlugin: @unchecked Sendable, Identifiable {
         vendor = d.vendor.map { String(cString: $0) } ?? ""
         version = d.version.map { String(cString: $0) } ?? ""
         summary = d.description.map { String(cString: $0) } ?? ""
+        let groups = d.param_groups
         params = (0..<Int(d.param_count)).map { i in
             let p = d.params[i]
             let step = Double(p.step)
@@ -69,8 +74,25 @@ public final class NativePlugin: @unchecked Sendable, Identifiable {
             return NativeParam(id: String(cString: p.id), name: p.name.map { String(cString: $0) } ?? String(cString: p.id),
                                unit: p.unit.map { String(cString: $0) } ?? "", min: lo, max: hi,
                                defaultValue: Double(p.def), step: step, log: p.flags & UInt32(PHASE_PARAM_LOG) != 0,
-                               labels: labels, help: p.help.map { String(cString: $0) } ?? "")
+                               labels: labels, help: p.help.map { String(cString: $0) } ?? "",
+                               group: groups.flatMap { $0[i] }.map { String(cString: $0) } ?? "",
+                               main: p.flags & UInt32(PHASE_PARAM_MAIN) != 0)
         }
+    }
+
+    /// Whether the plugin draws a picture of itself.
+    public var draws: Bool { d.draw != nil }
+
+    /// The plugin's picture at `beat` with the given parameter values (id → value; missing ids
+    /// take their default). Empty when it doesn't draw.
+    public func draw(_ values: [String: Double], beat: Double, playing: Bool, max: Int = 4096) -> [PluginMark] {
+        guard let draw = d.draw else { return [] }
+        let vals = params.map { Float($0.clamp(values[$0.id] ?? $0.defaultValue)) }
+        var items = [PhaseDrawItem](repeating: PhaseDrawItem(), count: max)
+        let n = vals.withUnsafeBufferPointer { v in
+            items.withUnsafeMutableBufferPointer { draw(v.baseAddress, beat, playing ? 1 : 0, $0.baseAddress, UInt32(max)) }
+        }
+        return items.prefix(Swift.min(Int(n), max)).compactMap(PluginMark.init)
     }
 
     public func param(_ id: String) -> NativeParam? { params.first { $0.id == id } }
@@ -97,8 +119,35 @@ public final class NativePlugin: @unchecked Sendable, Identifiable {
     }
 
     func makeInstance(sampleRate: Double) -> NativeInstance? {
-        guard let create = desc.pointee.create, let raw = create(sampleRate, UInt32(kBlock)) else { return nil }
+        guard let create = d.create, let raw = create(sampleRate, UInt32(kBlock)) else { return nil }
         return NativeInstance(plugin: self, raw: raw)
+    }
+}
+
+/// One mark of a plugin's picture (PhaseDrawItem): in a square from -1 to 1, y up.
+public struct PluginMark: Equatable, Sendable {
+    public enum Kind: Sendable { case dot, line, ring }
+    public let kind: Kind
+    public let x, y, x2, y2: Double
+    /// Dot radius or line width.
+    public let size: Double
+    /// 0...1 around the colour wheel, or nil for the track's colour.
+    public let hue: Double?
+    public let alpha: Double
+
+    init?(_ i: PhaseDrawItem) {
+        switch i.kind {
+        case UInt32(PHASE_DRAW_DOT.rawValue): kind = .dot
+        case UInt32(PHASE_DRAW_LINE.rawValue): kind = .line
+        case UInt32(PHASE_DRAW_RING.rawValue): kind = .ring
+        default: return nil
+        }
+        let all = [i.x, i.y, i.x2, i.y2, i.size, i.hue, i.alpha]
+        guard all.allSatisfy(\.isFinite) else { return nil }
+        x = Double(i.x); y = Double(i.y); x2 = Double(i.x2); y2 = Double(i.y2)
+        size = Double(max(0, i.size))
+        hue = i.hue < 0 ? nil : Double(i.hue.truncatingRemainder(dividingBy: 1))
+        alpha = Double(min(1, max(0, i.alpha)))
     }
 }
 
@@ -114,7 +163,7 @@ final class NativeInstance {
     init(plugin: NativePlugin, raw: UnsafeMutableRawPointer) {
         self.plugin = plugin
         self.raw = raw
-        d = plugin.desc.pointee
+        d = plugin.d
         sent = Array(repeating: .nan, count: plugin.params.count)
     }
 
@@ -164,9 +213,11 @@ public final class NativePlugins: @unchecked Sendable {
     }
     private let state = UnfairLock(initialState: State())
 
-    /// Where plugins are looked for: the user folder, then PHASE_PLUGIN_PATH.
+    /// Where plugins are looked for: the ones that come with Phase (Phase.app/Contents/PlugIns),
+    /// the user folder, then PHASE_PLUGIN_PATH. The first library to claim an id wins.
     public static var searchPaths: [URL] {
         var out = [userFolder]
+        if let builtIn = Bundle.main.builtInPlugInsURL, Bundle.main.bundleURL.pathExtension == "app" { out.insert(builtIn, at: 0) }
         if let extra = ProcessInfo.processInfo.environment["PHASE_PLUGIN_PATH"] {
             out += extra.split(separator: ":").map { URL(fileURLWithPath: (String($0) as NSString).expandingTildeInPath) }
         }
@@ -283,18 +334,25 @@ public final class NativePlugins: @unchecked Sendable {
         let entry = unsafeBitCast(sym, to: PhasePluginEntryFn.self)
         var out: [NativePlugin] = []
         var problems: [String] = []
+        // Descriptors from before param_groups and draw end there.
+        let firstSize = MemoryLayout<PhasePluginDescriptor>.offset(of: \PhasePluginDescriptor.param_groups)!
         for index in 0..<64 {
             guard let desc = entry(UInt32(index)) else { break }
-            let d = desc.pointee
-            let label = d.id.map { String(cString: $0) } ?? "#\(index)"
-            if d.api_version != UInt32(PHASE_PLUGIN_API_VERSION) {
-                problems.append("\(label): built for plugin API \(d.api_version), Phase uses \(PHASE_PLUGIN_API_VERSION).")
+            let raw = UnsafeRawPointer(desc)
+            let version = raw.load(as: UInt32.self), size = Int(raw.load(fromByteOffset: 4, as: UInt32.self))
+            let idOffset = MemoryLayout<PhasePluginDescriptor>.offset(of: \PhasePluginDescriptor.id)!
+            let label = raw.load(fromByteOffset: idOffset, as: UnsafePointer<CChar>?.self).map { String(cString: $0) } ?? "#\(index)"
+            if version != UInt32(PHASE_PLUGIN_API_VERSION) {
+                problems.append("\(label): built for plugin API \(version), Phase uses \(PHASE_PLUGIN_API_VERSION).")
                 continue
             }
-            if Int(d.struct_size) < MemoryLayout<PhasePluginDescriptor>.size {
-                problems.append("\(label): descriptor is \(d.struct_size) bytes, expected \(MemoryLayout<PhasePluginDescriptor>.size).")
+            if size < firstSize {
+                problems.append("\(label): descriptor is \(size) bytes, expected at least \(firstSize).")
                 continue
             }
+            // Copy only what the plugin declared; later fields stay zero (absent).
+            var d = PhasePluginDescriptor()
+            withUnsafeMutableBytes(of: &d) { _ = memcpy($0.baseAddress!, raw, Swift.min(size, $0.count)) }
             guard d.id != nil, let kind = d.kind == UInt32(PHASE_PLUGIN_EFFECT.rawValue) ? NativePlugin.Kind.effect
                     : d.kind == UInt32(PHASE_PLUGIN_INSTRUMENT.rawValue) ? .instrument : nil else {
                 problems.append("\(label): missing id or unknown kind \(d.kind).")
@@ -314,7 +372,7 @@ public final class NativePlugins: @unchecked Sendable {
                 problems.append("\(label): parameter \(bad) has no id or an empty range.")
                 continue
             }
-            out.append(NativePlugin(desc: desc, kind: kind, path: path))
+            out.append(NativePlugin(desc: d, kind: kind, path: path))
         }
         if out.isEmpty {
             return .failure(Failure(message: problems.isEmpty ? "The library describes no plugins." : problems.joined(separator: " ")))

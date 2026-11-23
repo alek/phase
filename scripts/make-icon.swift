@@ -1,4 +1,5 @@
-// Renders the Phase app icon (warm-white case, one scaled dial, slit display, orange signal lamp) into an .iconset.
+// Renders the Phase app icon into an .iconset. Strictly flat: solid fills only, no shadows, gradients or bevels.
+// Warm-white case, one solid ink dial with an orange pointer, a slit display with a sine, an orange signal lamp.
 // Usage: swift scripts/make-icon.swift <out.iconset> [preview.png]
 import AppKit
 
@@ -9,7 +10,7 @@ func rgb(_ hex: UInt32) -> CGColor {
     CGColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
 }
 
-let shell = rgb(0xF2F1EE), ink = rgb(0x1C1C1B), orange = rgb(0xF2550A), knob = rgb(0xFBFBF9), rule = rgb(0xCFCEC8)
+let shell = rgb(0xF2F1EE), ink = rgb(0x1C1C1B), orange = rgb(0xF2550A)
 
 func render(_ px: Int) -> Data {
     let s = CGFloat(px)
@@ -24,12 +25,9 @@ func render(_ px: Int) -> Data {
     let tile = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
     let w = tile.width
     let path = CGPath(roundedRect: tile, cornerWidth: w * 0.225, cornerHeight: w * 0.225, transform: nil)
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.008), blur: s * 0.02, color: CGColor(gray: 0, alpha: 0.3))
     ctx.addPath(path)
     ctx.setFillColor(shell)
     ctx.fillPath()
-    ctx.restoreGState()
 
     ctx.saveGState()
     ctx.addPath(path); ctx.clip()
@@ -69,19 +67,14 @@ func render(_ px: Int) -> Data {
         ctx.setLineCap(.butt)
         ctx.strokePath()
     }
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -w * 0.012), blur: w * 0.02, color: CGColor(gray: 0, alpha: 0.18))
-    ctx.setFillColor(knob)
+    ctx.setFillColor(ink)
     ctx.fillEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
-    ctx.restoreGState()
-    ctx.setStrokeColor(rule)
-    ctx.setLineWidth(max(0.5, w * 0.006))
-    ctx.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
     let a = -45 * CGFloat.pi / 180
-    ctx.move(to: CGPoint(x: c.x + sin(a) * r * 0.25, y: c.y + cos(a) * r * 0.25))
-    ctx.addLine(to: CGPoint(x: c.x + sin(a) * r * 0.85, y: c.y + cos(a) * r * 0.85))
+    ctx.move(to: CGPoint(x: c.x + sin(a) * r * 0.3, y: c.y + cos(a) * r * 0.3))
+    ctx.addLine(to: CGPoint(x: c.x + sin(a) * r * 0.78, y: c.y + cos(a) * r * 0.78))
     ctx.setStrokeColor(orange)
-    ctx.setLineWidth(max(1, w * 0.022))
+    ctx.setLineWidth(max(1, w * 0.03))
+    ctx.setLineCap(.round)
     ctx.strokePath()
 
     // Signal lamp.

@@ -68,6 +68,10 @@ build_app() {
   cp "$bin/Phase" "$app/Contents/MacOS/Phase"
   cp "$bin/phase-mcp" "$app/Contents/MacOS/phase-mcp"
   cp build/Phase.icns "$app/Contents/Resources/Phase.icns"
+  # The instruments that come with Phase (plugins/<name>), as .phaseplugin bundles.
+  mkdir -p "$app/Contents/PlugIns"
+  make -s -C sdk SRC=../plugins PLUGINS="$(ls plugins | tr '\n' ' ')" BUILD="$PWD/$app/Contents/PlugIns" \
+    MINOS=-mmacosx-version-min=$os
 
   cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -93,6 +97,9 @@ PLIST
 
   if [[ -n $SIGN_ID ]]; then
     codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$app/Contents/MacOS/phase-mcp"
+    for plugin in "$app"/Contents/PlugIns/*.phaseplugin; do
+      codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$plugin"
+    done
     codesign --force --options runtime --timestamp --entitlements $ENTITLEMENTS --sign "$SIGN_ID" "$app"
     codesign --verify --strict "$app"
   else

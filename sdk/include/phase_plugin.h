@@ -38,6 +38,20 @@
  *     max), it is a choice: labels[i] names the value min + i * step.
  *   - PHASE_PARAM_LOG shows the parameter on a logarithmic knob (frequencies, times); min must
  *     be > 0.
+ *   - PHASE_PARAM_MAIN puts the parameter in the compact view (the Synth tab), next to the
+ *     plugin's picture. Every parameter shows in the full view.
+ *
+ * Pictures (optional)
+ *   - draw() describes what the plugin looks like at a transport position, as a list of dots,
+ *     lines and rings in a square from -1 to 1 (y up). Phase draws it in the Synth tab and full
+ *     size in the plugin's own view, again as the playhead moves.
+ *   - draw() runs on the main thread, without an instance: it must depend only on its arguments
+ *     (the parameter values, by index, and the position), not on audio-thread state. A plugin
+ *     that sequences itself from the transport can draw exactly what it plays.
+ *
+ * Fields added after the first release (param_groups, draw) sit at the end of the descriptor.
+ * Phase reads them only when struct_size covers them, so plugins built against the earlier
+ * header keep loading.
  */
 #ifndef PHASE_PLUGIN_H
 #define PHASE_PLUGIN_H
@@ -64,7 +78,26 @@ typedef enum PhasePluginKind {
 enum {
     /* Show on a logarithmic knob. */
     PHASE_PARAM_LOG = 1u << 0,
+    /* Show in the compact view as well as the full one. */
+    PHASE_PARAM_MAIN = 1u << 1,
 };
+
+typedef enum PhaseDrawKind {
+    PHASE_DRAW_DOT = 0,  /* filled circle at (x, y), radius `size` */
+    PHASE_DRAW_LINE = 1, /* from (x, y) to (x2, y2), width `size` */
+    PHASE_DRAW_RING = 2, /* circle outline at (x, y), radius x2, width `size` */
+} PhaseDrawKind;
+
+/* One mark of a plugin's picture. Coordinates are in a square from -1 to 1 with y up; sizes are
+   in the same units (0.01 is a hundredth of the half-width). */
+typedef struct PhaseDrawItem {
+    uint32_t kind;     /* PhaseDrawKind */
+    float x, y;
+    float x2, y2;
+    float size;
+    float hue;         /* 0..1 around the colour wheel; negative = the track's colour */
+    float alpha;       /* 0..1 */
+} PhaseDrawItem;
 
 typedef struct PhaseParam {
     const char *id;            /* stable identifier, e.g. "cutoff" */
@@ -112,6 +145,15 @@ typedef struct PhasePluginDescriptor {
     /* Optional (may be NULL). Called before each process() with the song tempo, the transport
        position in beats at the block's first frame, and whether the transport is playing. */
     void (*set_transport)(PhaseInstance *self, double tempo, double beat, int32_t playing);
+
+    /* Added later; optional (NULL). Read only when struct_size covers them. */
+
+    /* NULL, or param_count section names: the full view groups parameters under them. */
+    const char *const *param_groups;
+    /* Fills `items` (at most max_items) with the picture at transport position `beat` and returns
+       how many it wrote. `params` holds every parameter's current value, by index. Main thread,
+       no instance: depend only on the arguments. */
+    uint32_t (*draw)(const float *params, double beat, int32_t playing, PhaseDrawItem *items, uint32_t max_items);
 } PhasePluginDescriptor;
 
 /* The one symbol a plugin library exports. Return the descriptor at `index` (0, 1, ...) and NULL
