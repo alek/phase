@@ -287,6 +287,33 @@ final class ClipEditTests: XCTestCase {
         XCTAssertEqual(studio.project.tracks[0].clips.count, 1)
     }
 
+    func testRecordTrimAndRepeatToEndOfSong() throws {
+        let (studio, id) = studioWithAudio()
+        // Something else in the song reaches bar 5 (beat 16).
+        studio.mutate { p in
+            var t = Track(id: "t2", name: "Keys", colorIndex: 1)
+            t.clips = [Clip(id: "c2", name: "keys", start: 0, length: 15, notes: [])]
+            p.tracks.append(t)
+        }
+        // Cut the first beat off the take: it now plays beats 3–6 from 0.5 s into the file.
+        try studio.trimClip(id, start: 3)
+        XCTAssertEqual(studio.clip(id)!.audio!.offset, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(studio.repeatTarget(for: id)!, 16, accuracy: 1e-9)
+        let ids = try studio.repeatClip(id, until: 16)
+        let copies = ids.map { studio.clip($0)! }
+        XCTAssertEqual(copies.map(\.start), [6, 9, 12, 15])
+        XCTAssertEqual(copies.last!.end, 16, accuracy: 1e-9) // the last copy is cut to fit
+        XCTAssertTrue(copies.allSatisfy { abs($0.audio!.offset - 0.5) < 1e-9 })
+        // One undo step takes all the copies away.
+        studio.undo()
+        XCTAssertEqual(studio.project.tracks[0].clips.count, 1)
+        // A number of times; copies replace clips they cover.
+        _ = try studio.repeatClip(id, times: 2)
+        XCTAssertEqual(studio.project.tracks[0].clips.map(\.start), [3, 6, 9])
+        _ = try studio.repeatClip(id, times: 3)
+        XCTAssertEqual(studio.project.tracks[0].clips.map(\.start), [3, 6, 9, 12])
+    }
+
     func testSplitMIDIClip() throws {
         var p = Project()
         var t = Track(id: "t1", name: "Keys", colorIndex: 0)

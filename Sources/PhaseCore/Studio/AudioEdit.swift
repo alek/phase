@@ -151,6 +151,61 @@ extension Studio {
         }
     }
 
+    /// Where "Repeat to End" fills to: the end of everything else in the song (other clips,
+    /// sections), rounded up to a whole bar.
+    public func repeatTarget(for id: String) -> Double? {
+        guard let c = clip(id) else { return nil }
+        var end = 0.0
+        for t in project.tracks { for k in t.clips where k.id != id { end = max(end, k.end) } }
+        if let last = project.sections?.map(\.start).max() { end = max(end, last) }
+        let bar = Double(project.beatsPerBar)
+        end = ceil(end / bar - 1e-9) * bar
+        return end > c.end + 0.01 ? end : nil
+    }
+
+    /// Lays copies of a clip end to end after it: `times` copies, or as many as fit before
+    /// `until` (the last one cut short to end there). Copies replace clips of the same track
+    /// that they cover completely. One undo step. Returns the new clip ids.
+    @discardableResult
+    public func repeatClip(_ id: String, times: Int? = nil, until: Double? = nil) throws -> [String] {
+        let loc = try clipLocation(id)
+        let c = project.tracks[loc.track].clips[loc.clip]
+        guard c.length >= 0.05 else { throw StudioError("The clip is too short to repeat.") }
+        var starts: [Double] = []
+        var at = c.end
+        if let times {
+            for _ in 0..<max(0, min(times, 512)) { starts.append(at); at += c.length }
+        } else if let until {
+            while at < until - 0.01 && starts.count < 512 { starts.append(at); at += c.length }
+        }
+        guard !starts.isEmpty else { throw StudioError("Nothing to fill: the clip already reaches the end.") }
+        let spanEnd = until.map { min($0, at) } ?? at
+        let ids = mutate { p -> [String] in
+            var t = p.tracks[loc.track]
+            // Clips the copies cover completely go (the source stays).
+            t.clips.removeAll { $0.id != c.id && $0.start >= c.end - 1e-6 && $0.end <= spanEnd + 1e-6 }
+            var out: [String] = []
+            for s in starts {
+                var k = c
+                k.id = p.makeId("c")
+                k.start = s
+                if let until, s + k.length > until {
+                    // The last copy stops at the end.
+                    let keep = until - s
+                    if k.audio != nil { k.audio!.fadeOut = nil }
+                    else { k.notes = k.notes.filter { $0.start < keep }.map { var n = $0; n.duration = min(n.duration, keep - n.start); return n } }
+                    k.length = keep
+                }
+                t.clips.append(k)
+                out.append(k.id)
+            }
+            t.clips.sort { $0.start < $1.start }
+            p.tracks[loc.track] = t
+            return out
+        }
+        return ids
+    }
+
     /// Cuts a clip in two at `beat` (on the timeline). Returns the id of the right-hand part.
     @discardableResult
     public func splitClip(_ id: String, at beat: Double) throws -> String {

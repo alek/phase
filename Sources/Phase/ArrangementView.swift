@@ -932,12 +932,39 @@ struct ClipView: View {
     let trackIndex: Int
     let ppb: Double
     @State private var drag: CGSize = .zero
-    @State private var resizeStart: Double?
+    /// The clip's start and end when an edge drag began.
+    @State private var trimFrom: (start: Double, end: Double)?
+
+    /// Beats by default; ⌘ held: sixteenths.
+    private static func snap(_ beat: Double) -> Double {
+        let unit = NSEvent.modifierFlags.contains(.command) ? 0.25 : 1
+        return max(0, (beat / unit).rounded() * unit)
+    }
+
+    /// A grab strip on the clip's left or right edge: drag to trim (audio and notes stay put).
+    private func edge(_ left: Bool) -> some View {
+        Rectangle().fill(Color.white.opacity(0.001)).frame(width: 8)
+            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+            .gesture(DragGesture(minimumDistance: 1).onChanged { g in
+                if trimFrom == nil { trimFrom = (clip.start, clip.end) }
+                guard let from = trimFrom else { return }
+                studio.selectedClipID = clip.id
+                let dx = g.translation.width / ppb
+                if left {
+                    let s = min(Self.snap(from.start + dx), from.end - 0.25)
+                    try? studio.trimClip(clip.id, start: s, coalesce: "trim-\(clip.id)")
+                } else {
+                    let e = max(Self.snap(from.end + dx), from.start + 0.25)
+                    try? studio.trimClip(clip.id, end: e, coalesce: "trim-\(clip.id)")
+                }
+            }.onEnded { _ in trimFrom = nil })
+            .help(left ? "Drag to trim the start (snaps to beats; ⌘ for sixteenths)" : "Drag to trim or extend the end (snaps to beats; ⌘ for sixteenths)")
+    }
 
     var body: some View {
         let color = Theme.track(track.colorIndex)
         let selected = studio.selectedClipID == clip.id
-        let snappedDX = (drag.width / ppb).rounded() * ppb
+        let snappedDX = (Self.snap(clip.start + drag.width / ppb) - clip.start) * ppb
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         ZStack(alignment: .topLeading) {
             shape.fill(color.opacity(track.mute ? 0.35 : 1))
@@ -953,15 +980,10 @@ struct ClipView: View {
                 MiniNotes(clip: clip, drums: track.patch.engine == .drums)
                     .padding(EdgeInsets(top: 22, leading: 6, bottom: 6, trailing: 6))
             }
-            HStack {
+            HStack(spacing: 0) {
+                edge(true)
                 Spacer()
-                Rectangle().fill(Color.white.opacity(0.001)).frame(width: 8)
-                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                    .gesture(DragGesture(minimumDistance: 1).onChanged { g in
-                        if resizeStart == nil { resizeStart = clip.length }
-                        let len = max(1, ((resizeStart! * ppb + g.translation.width) / ppb).rounded())
-                        try? studio.updateClip(clip.id, coalesce: "resize-\(clip.id)") { $0.length = len }
-                    }.onEnded { _ in resizeStart = nil })
+                edge(false)
             }
         }
         .clipShape(shape)
@@ -975,11 +997,16 @@ struct ClipView: View {
             DragGesture(minimumDistance: 3)
                 .onChanged { g in drag = g.translation; studio.selectedClipID = clip.id }
                 .onEnded { g in
-                    let dBeats = (g.translation.width / ppb).rounded()
+                    // Lands on the beat grid (⌘: sixteenths). Option-drag leaves the clip and drops a copy.
+                    let start = Self.snap(clip.start + g.translation.width / ppb)
                     let dRows = Int((g.translation.height / rowHeight).rounded())
                     let dest = max(0, min(studio.project.tracks.count - 1, trackIndex + dRows))
                     drag = .zero
-                    try? studio.moveClip(clip.id, start: clip.start + dBeats, toTrack: dest == trackIndex ? nil : dest)
+                    if NSEvent.modifierFlags.contains(.option) {
+                        _ = try? studio.duplicateClip(clip.id, start: start, toTrack: dest == trackIndex ? nil : dest)
+                    } else {
+                        try? studio.moveClip(clip.id, start: start, toTrack: dest == trackIndex ? nil : dest)
+                    }
                 }
         )
         .simultaneousGesture(TapGesture().onEnded {
@@ -1023,6 +1050,7 @@ struct ClipView: View {
             }
             Divider()
             Button("Duplicate") { _ = try? studio.duplicateClip(clip.id) }
+            ClipRepeatMenu(clip: clip)
             Button("Delete", role: .destructive) { try? studio.removeClip(clip.id) }
         }
     }
@@ -1071,6 +1099,29 @@ private struct HorizontalScroller: NSViewRepresentable {
             // ruler follows.
             clip.setBoundsOrigin(NSPoint(x: min(x, maxX), y: clip.bounds.origin.y))
             scroll.reflectScrolledClipView(clip)
+        }
+    }
+}
+
+/// Repeat: copies of the clip laid end to end after it, a number of times or to the end of the
+/// song or loop (copies replace clips they cover on the track).
+struct ClipRepeatMenu: View {
+    @EnvironmentObject var studio: Studio
+    let clip: Clip
+
+    var body: some View {
+        Menu("Repeat") {
+            if let end = studio.repeatTarget(for: clip.id) {
+                Button("To End of Song (bar \(Int(end / Double(studio.project.beatsPerBar)) + 1))") { _ = try? studio.repeatClip(clip.id, until: end) }
+            }
+            let p = studio.project
+            if p.loopEnabled, p.loopEnd > clip.end + 0.01 {
+                Button("To End of Loop") { _ = try? studio.repeatClip(clip.id, until: p.loopEnd) }
+            }
+            Divider()
+            ForEach([1, 2, 3, 4, 8, 16], id: \.self) { n in
+                Button("\(n) more time\(n == 1 ? "" : "s")") { _ = try? studio.repeatClip(clip.id, times: n) }
+            }
         }
     }
 }

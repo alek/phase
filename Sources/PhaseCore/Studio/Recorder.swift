@@ -45,8 +45,8 @@ public final class Recorder: ObservableObject {
     }
     /// When the current take began, for its elapsed time (the beat wraps when looping).
     @Published public private(set) var takeStartedAt: Date?
-    /// Bars of metronome before a take starts from a stopped transport (0 = off). Remembered.
-    @Published public var countInBars: Int = UserDefaults.standard.integer(forKey: "recordCountIn") {
+    /// Bars of metronome before a take starts from a stopped transport (0 = off; 4 until changed). Remembered.
+    @Published public var countInBars: Int = UserDefaults.standard.object(forKey: "recordCountIn") == nil ? 4 : UserDefaults.standard.integer(forKey: "recordCountIn") {
         didSet { UserDefaults.standard.set(countInBars, forKey: "recordCountIn") }
     }
     @Published public private(set) var permission: AVAuthorizationStatus = .notDetermined

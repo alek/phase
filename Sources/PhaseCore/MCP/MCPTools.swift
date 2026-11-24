@@ -885,9 +885,19 @@ public final class MCPTools {
             return self.clipJSON(s.clip(id)!, notes: false)
         }
 
-        tool("duplicate_clip", "Copy a clip. By default the copy is placed right after the original; use times to make several back-to-back copies (e.g. to repeat a 4-bar loop).",
-             O(["clip": S("Clip id"), "start": N("Start beat for the (first) copy"), "track": trackRef, "times": I("Number of copies (default 1, max 64)")], ["clip"])) { a in
+        tool("duplicate_clip", "Copy a clip. By default the copy is placed right after the original; use times to make several back-to-back copies (e.g. to repeat a 4-bar loop), or fill to repeat it to the end of the song, the loop, or a beat (copies replace clips they cover on the track; the last copy is cut to fit).",
+             O(["clip": S("Clip id"), "start": N("Start beat for the (first) copy"), "track": trackRef, "times": I("Number of copies (default 1, max 64)"),
+                "fill": S("Repeat the clip right after itself until: 'song' (end of the rest of the song), 'loop' (loop end), or a beat number")], ["clip"])) { a in
             guard let id = a.str("clip"), let orig = s.clip(id) else { throw StudioError("No clip '\(a.str("clip") ?? "")'.") }
+            if let fill = a["fill"] {
+                let until: Double
+                if let n = (fill as? NSNumber)?.doubleValue ?? (fill as? String).flatMap(Double.init) { until = n }
+                else if (fill as? String)?.lowercased() == "loop" { until = s.project.loopEnd }
+                else if let e = s.repeatTarget(for: id) { until = e }
+                else { throw StudioError("Nothing after the clip to fill to.") }
+                let ids = try s.repeatClip(id, until: until)
+                return ["clip_ids": ids, "ends_at_beat": until] as JSONDict
+            }
             let dest = try a["track"].map { try s.trackIndex($0) }
             var ids: [String] = []
             var start = a.num("start") ?? orig.end
