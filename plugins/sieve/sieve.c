@@ -26,6 +26,7 @@ enum {
     P_STEP, P_AM, P_AS, P_OP1, P_BM, P_BS, P_OP2, P_CM, P_CS, P_EVOLVE,
     P_MODE, P_UNIT, P_PM1, P_PS1, P_POP, P_PM2, P_PS2, P_LOW, P_RANGE, P_ORDER,
     P_TIMBRE, P_DECAY, P_TONE, P_DETUNE, P_ACCENT, P_WIDTH, P_LEVEL,
+    P_PRESS,
     P_COUNT
 };
 
@@ -37,6 +38,7 @@ static const char *const units[] = { "semitone", "quarter tone", "third tone", "
 static const double unitSemis[] = { 1, 0.5, 2.0 / 3, 2 };
 static const char *const orders[] = { "rise", "fall", "zigzag", "by class", "random" };
 static const char *const timbres[] = { "sixxen", "wood", "skin", "gong" };
+static const char *const presses[] = { "wait", "strike" };
 
 #define MAIN PHASE_PARAM_MAIN
 static const PhaseParam params[P_COUNT] = {
@@ -67,12 +69,14 @@ static const PhaseParam params[P_COUNT] = {
     [P_ACCENT] = { "accent", "Accent", "", 0, 1, 0.6f, 0, 0, NULL, "How much louder hits in several classes play" },
     [P_WIDTH]  = { "width", "Width", "", 0, 1, 0.7f, 0, 0, NULL, "Spreads the classes: A left, B centre, C right" },
     [P_LEVEL]  = { "level", "Level", "dB", -36, 6, -8, 0, 0, NULL, NULL },
+    [P_PRESS]  = { "press", "On key", "", 0, 1, 1, 1, MAIN, presses, "strike: a key sounds the moment it's pressed, then the sieve carries on with it; wait: keys only change the notes the sieve plays" },
 };
 
 static const char *const groups[P_COUNT] = {
     "Time sieve", "Time sieve", "Time sieve", "Time sieve", "Time sieve", "Time sieve", "Time sieve", "Time sieve", "Time sieve", "Time sieve",
     "Pitch sieve", "Pitch sieve", "Pitch sieve", "Pitch sieve", "Pitch sieve", "Pitch sieve", "Pitch sieve", "Pitch sieve", "Pitch sieve", "Pitch sieve",
     "Sound", "Sound", "Sound", "Sound", "Sound", "Sound", "Sound",
+    "Pitch sieve",
 };
 
 // MARK: Sieves (shared by playing and drawing)
@@ -229,11 +233,16 @@ static void set_param(PhaseInstance *self, uint32_t index, float value) {
     if (index < P_COUNT) s->v[index] = value;
 }
 
+static void strike(Sieve *s, float pitch, float vel, float pan, int delay);
+
 static void note_on(PhaseInstance *self, int32_t pitch, float velocity) {
     Sieve *s = self;
     if (pitch < 0 || pitch > 127) return;
-    for (int i = 0; i < s->heldCount; i++) if (s->held[i] == pitch) { s->heldVel[i] = velocity; return; }
-    if (s->heldCount < 128) { s->held[s->heldCount] = pitch; s->heldVel[s->heldCount++] = velocity; }
+    int found = 0;
+    for (int i = 0; i < s->heldCount; i++) if (s->held[i] == pitch) { s->heldVel[i] = velocity; found = 1; }
+    if (!found && s->heldCount < 128) { s->held[s->heldCount] = pitch; s->heldVel[s->heldCount++] = velocity; }
+    // A pressed key sounds at once (not at the sieve's next hit), unless the notes come from the sieve alone.
+    if (iv(s->v, P_PRESS) == 1 && iv(s->v, P_MODE) != 1) strike(s, (float)pitch, 0.3f + 0.7f * velocity, 0.5f, 0);
 }
 
 static void note_off(PhaseInstance *self, int32_t pitch) {

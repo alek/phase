@@ -63,7 +63,7 @@ struct TransportBar: View {
             }
 
             // The scope shrinks first when the window is narrow.
-            Scope(samples: live.scope)
+            LiveScope()
                 .frame(minWidth: 0, maxWidth: 120, minHeight: 26, maxHeight: 26)
                 .layoutPriority(-1)
 
@@ -76,7 +76,7 @@ struct TransportBar: View {
                 BarFader(value: studio.project.masterVolumeDb, mapping: ValueMapping(min: -36, max: 6, log: false), defaultValue: 0, height: 12) { v in
                     studio.mutate(coalesce: "master") { $0.masterVolumeDb = v }
                 }
-                LevelMeter(level: live.masterLevel).frame(height: 3)
+                LiveMeter(source: .master).frame(height: 3)
             }
             .frame(width: 116)
 

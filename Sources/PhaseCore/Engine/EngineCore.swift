@@ -121,7 +121,20 @@ public final class EngineCore {
     private var pingCount = 0
     private var auditions: [(track: String, startIn: Int, pitch: Int, velocity: Double, durSamples: Int, tag: Int)] = []
 
-    private let commands = UnfairLock<[EngineCommand]>(initialState: [])
+    private let commands: UnfairLock<[EngineCommand]> = {
+        var q: [EngineCommand] = []
+        q.reserveCapacity(1024)
+        return UnfairLock(initialState: q)
+    }()
+    /// The audio thread's side of the command queue, swapped with `commands` so draining never allocates.
+    private var drained: [EngineCommand] = []
+    /// What the audio thread let go of (old projects, removed tracks and buses), freed on the main
+    /// thread by `collectGarbage` so freeing memory never stalls the audio.
+    private let retired: UnfairLock<(projects: [CompiledProject], objects: [AnyObject])> = {
+        var p: [CompiledProject] = [], o: [AnyObject] = []
+        p.reserveCapacity(64); o.reserveCapacity(256)
+        return UnfairLock(initialState: (p, o))
+    }()
     private let statusLock = UnfairLock<EngineStatus>(initialState: EngineStatus())
 
     private let busL = UnsafeMutablePointer<Float>.allocate(capacity: kBlock)
@@ -156,6 +169,7 @@ public final class EngineCore {
         loudness = LoudnessMeter(sampleRate: sampleRate)
         limiterRelease = exp(-1 / (0.08 * sampleRate))
         auditions.reserveCapacity(256)
+        drained.reserveCapacity(1024)
         anBands[0].set(.lowpass, freq: 250, q: 0.7, sr: sampleRate)
         anBands[1].set(.bandpass, freq: 1000, q: 0.5, sr: sampleRate)
         anBands[2].set(.highpass, freq: 4000, q: 0.7, sr: sampleRate)
@@ -175,12 +189,36 @@ public final class EngineCore {
     // MARK: Command handling
 
     private func drain() {
-        guard let cmds = commands.withLockIfAvailable({ q -> [EngineCommand] in
-            let out = q
-            q.removeAll(keepingCapacity: true)
-            return out
-        }), !cmds.isEmpty else { return }
-        for c in cmds { handle(c) }
+        // Trade buffers with the queue: the commands come over without copying or allocating.
+        guard commands.withLockIfAvailable({ q -> Bool in
+            guard !q.isEmpty else { return false }
+            swap(&q, &drained)
+            return true
+        }) == true else { return }
+        for c in drained { handle(c) }
+        drained.removeAll(keepingCapacity: true)
+    }
+
+    /// Frees what the audio thread retired. Call from the main thread now and then.
+    public func collectGarbage() {
+        var dead: (projects: [CompiledProject], objects: [AnyObject]) = ([], [])
+        dead.projects.reserveCapacity(64); dead.objects.reserveCapacity(256)
+        retired.withLock { swap(&$0, &dead) }
+        // `dead` is released here, off the audio thread.
+    }
+
+    /// Hands `old` to the main thread to free, when there's room (otherwise it's freed here).
+    private func retire(_ old: CompiledProject?) {
+        guard let old else { return }
+        _ = retired.withLockIfAvailable { r -> Void in
+            if r.projects.count < r.projects.capacity { r.projects.append(old) }
+        }
+    }
+
+    private func retire(_ object: AnyObject) {
+        _ = retired.withLockIfAvailable { r -> Void in
+            if r.objects.count < r.objects.capacity { r.objects.append(object) }
+        }
     }
 
     func handle(_ c: EngineCommand) {
@@ -247,6 +285,7 @@ public final class EngineCore {
     }
 
     private func apply(_ p: CompiledProject) {
+        retire(project)
         project = p
         tempoMap = p.tempoMap.isConstant ? nil : p.tempoMap
         tempo = tempoMap?.tempo(at: beat) ?? p.tempo
@@ -262,10 +301,11 @@ public final class EngineCore {
             next.append(proc)
             map[t.id] = proc
         }
-        for (id, old) in trackMap where map[id] == nil { old.flushMIDI() }
+        for (id, old) in trackMap where map[id] == nil { old.flushMIDI(); retire(old) }
         tracks = next
         trackMap = map
         masterFX = rebuildChain(masterFX, p.masterEffects, ctx: ctx, plugins: p.plugins)
+        for old in buses where !p.buses.contains(where: { $0.id == old.id }) { retire(old) }
         buses = p.buses.map { b in
             let proc = buses.first { $0.id == b.id } ?? BusProcessor(id: b.id)
             proc.load(b, ctx: ctx, plugins: p.plugins)

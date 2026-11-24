@@ -29,6 +29,7 @@ enum {
     P_MODE, P_CENTER, P_SPREAD, P_GRAVITY,
     P_GLISS, P_TEMP, P_DURATION, P_DIRECTION,
     P_TIMBRE, P_DECAY, P_TONE, P_DYNAMICS, P_WIDTH, P_LEVEL,
+    P_PRESS,
     P_COUNT
 };
 
@@ -36,6 +37,7 @@ static const char *const cycles[] = { "2 bars", "4 bars", "8 bars", "16 bars", "
 static const double cycleBeats[] = { 8, 16, 32, 64, 128 };
 static const char *const modes[] = { "auto", "free", "held" };
 static const char *const timbres[] = { "arco", "pizzicato", "col legno", "flautando" };
+static const char *const presses[] = { "wait", "strike" };
 
 #define MAIN PHASE_PARAM_MAIN
 static const PhaseParam params[P_COUNT] = {
@@ -57,6 +59,7 @@ static const PhaseParam params[P_COUNT] = {
     [P_DYNAMICS]  = { "dynamics", "Dynamics", "", 0, 1, 0.6f, 0, 0, NULL, "How much louder some events play than others" },
     [P_WIDTH]     = { "width", "Width", "", 0, 1, 0.8f, 0, 0, NULL, "Scatters the players across the stereo field" },
     [P_LEVEL]     = { "level", "Level", "dB", -36, 6, -10, 0, 0, NULL, NULL },
+    [P_PRESS]     = { "press", "On key", "", 0, 1, 1, 1, MAIN, presses, "strike: a key sounds the moment it's pressed (for one event's length), then the cloud gathers round it; wait: keys only pull the cloud" },
 };
 
 static const char *const groups[P_COUNT] = {
@@ -64,6 +67,7 @@ static const char *const groups[P_COUNT] = {
     "Pitch", "Pitch", "Pitch", "Pitch",
     "Motion", "Motion", "Motion", "Motion",
     "Sound", "Sound", "Sound", "Sound", "Sound", "Sound",
+    "Pitch",
 };
 
 static int iv(const float *v, int p) { return (int)lrintf(v[p]); }
@@ -213,11 +217,19 @@ static void set_param(PhaseInstance *self, uint32_t index, float value) {
     if (index < P_COUNT) g->v[index] = value;
 }
 
+static void start(Gas *g, const Event *e, float gain, int delay, double samplesPerBeat);
+
 static void note_on(PhaseInstance *self, int32_t pitch, float velocity) {
     Gas *g = self;
     if (pitch < 0 || pitch > 127) return;
-    for (int i = 0; i < g->heldCount; i++) if (g->held[i] == pitch) { g->heldVel[i] = velocity; return; }
-    if (g->heldCount < 128) { g->held[g->heldCount] = pitch; g->heldVel[g->heldCount++] = velocity; }
+    int found = 0;
+    for (int i = 0; i < g->heldCount; i++) if (g->held[i] == pitch) { g->heldVel[i] = velocity; found = 1; }
+    if (!found && g->heldCount < 128) { g->held[g->heldCount] = pitch; g->heldVel[g->heldCount++] = velocity; }
+    // A pressed key sounds at once, unless the cloud ignores notes (free).
+    if (iv(g->v, P_PRESS) == 1 && clampi(iv(g->v, P_MODE), 0, 2) != 1) {
+        Event e = { 0, g->v[P_DURATION], (float)pitch, (float)pitch, 1, 0.5f };
+        start(g, &e, 0.25f + 0.75f * velocity, 0, g->sr * 60.0 / g->tempo);
+    }
 }
 
 static void note_off(PhaseInstance *self, int32_t pitch) {

@@ -22,7 +22,12 @@ public final class Recorder: ObservableObject {
     @Published public private(set) var detecting = false
     @Published public private(set) var message: String?
     /// Track ids armed for recording (audio tracks record their input channel, others record MIDI).
-    @Published public private(set) var armed: Set<String> = []
+    @Published public private(set) var armed: Set<String> = [] {
+        didSet { refreshMIDIRoute() }
+    }
+    /// Routes MIDI input to tracks on the MIDI thread, so a note reaches the engine without
+    /// waiting for the main thread.
+    nonisolated public let router = LiveMIDIRouter()
     @Published public private(set) var isRecording = false
     /// Beat where the current take began.
     @Published public private(set) var takeStart: Double?
@@ -66,7 +71,6 @@ public final class Recorder: ObservableObject {
     private var midiNotes: [String: [(pitch: Int, velocity: Double, on: UInt64, off: UInt64)]] = [:]
     private var midiHeld: [String: [Int: (velocity: Double, on: UInt64)]] = [:]
     /// Live input notes per (pitch): tracks they were sent to, so the note-off reaches the same ones.
-    private var liveTargets: [Int: [String]] = [:]
 
     /// The selected audio track: its input stays open so its meter shows what's coming in.
     private var monitoredTrackID: String?
@@ -90,6 +94,8 @@ public final class Recorder: ObservableObject {
     func attach(_ studio: Studio, audio: Bool) {
         self.studio = studio
         audioEnabled = audio
+        router.core = studio.core
+        refreshMIDIRoute()
         guard audio else { return }
         permission = AVCaptureDevice.authorizationStatus(for: .audio)
         selection = studio.$selectedTrackID.removeDuplicates().sink { [weak self] id in
@@ -363,6 +369,15 @@ public final class Recorder: ObservableObject {
 
     var armedAudioTracks: [Track] {
         studio?.project.tracks.filter { $0.isAudio && armed.contains($0.id) } ?? []
+    }
+
+    /// Tells the MIDI router which tracks take live MIDI now: the armed MIDI tracks listening on
+    /// a note's channel, or the selected track when none are armed.
+    func refreshMIDIRoute() {
+        guard let studio else { return }
+        let armedTracks = armedMIDITracks.map { (id: $0.id, channel: $0.midiInChannel) }
+        let sel = studio.selectedTrackID.flatMap { id in studio.project.trackIndex(id: id).map { studio.project.tracks[$0] } }
+        router.update(armed: armedTracks, fallback: sel.flatMap { $0.isAudio ? nil : $0.id })
     }
 
     var armedMIDITracks: [Track] {
@@ -681,26 +696,22 @@ public final class Recorder: ObservableObject {
 
     /// Routes a live note to the armed MIDI tracks listening on `channel` (or the selected track
     /// when none are armed), and records it during a take.
-    func midiInput(pitch: Int, velocity: Double, channel: Int, hostTime: UInt64) {
+    /// The note already sounds (the router sent it to `targets` from the MIDI thread); this shows
+    /// it and records it during a take.
+    func midiInput(pitch: Int, velocity: Double, channel: Int, hostTime: UInt64, targets: [String]) {
         guard let studio else { return }
         if velocity > 0 { midiSeen[channel] = Date() }
         if velocity > 0 {
-            let armedTracks = armedMIDITracks
-            var targets = armedTracks.filter { $0.midiInChannel == nil || $0.midiInChannel == channel }.map(\.id)
-            if armedTracks.isEmpty, let sel = studio.selectedTrackID, studio.project.trackIndex(id: sel).map({ !studio.project.tracks[$0].isAudio }) ?? false {
-                targets = [sel]
-            }
-            liveTargets[pitch] = targets
             for id in targets {
-                studio.noteOn(track: id, pitch: pitch, velocity: velocity)
+                studio.showHeld(track: id, pitch: pitch, on: true)
                 if isRecording && armed.contains(id) {
                     if let h = midiHeld[id]?[pitch] { midiNotes[id, default: []].append((pitch, h.velocity, h.on, hostTime)) }
                     midiHeld[id, default: [:]][pitch] = (velocity, hostTime)
                 }
             }
         } else {
-            for id in liveTargets.removeValue(forKey: pitch) ?? [] {
-                studio.noteOff(track: id, pitch: pitch)
+            for id in targets {
+                studio.showHeld(track: id, pitch: pitch, on: false)
                 if let h = midiHeld[id]?.removeValue(forKey: pitch) {
                     midiNotes[id, default: []].append((pitch, h.velocity, h.on, hostTime))
                 }
@@ -767,5 +778,46 @@ extension Studio {
         clips.append(Clip(id: p.makeId("c"), name: name, start: start, length: length, audio: AudioRegion(file: file, offset: offset)))
         clips.sort { $0.start < $1.start }
         p.tracks[ti].clips = clips
+    }
+}
+
+/// Live MIDI routing, safe to call from CoreMIDI's thread: picks the tracks for a note and sends it
+/// straight to the engine. Note-offs go wherever their note-on went.
+public final class LiveMIDIRouter: @unchecked Sendable {
+    private struct State {
+        var armed: [(id: String, channel: Int?)] = []
+        var fallback: String?
+        /// Where each sounding note (channel × 128 + pitch) went.
+        var sounding: [Int: [String]] = [:]
+    }
+    private let state = UnfairLock(initialState: State())
+    private let engine = UnfairLock<EngineCore?>(initialState: nil)
+
+    var core: EngineCore? {
+        get { engine.withLock { $0 } }
+        set { engine.withLock { $0 = newValue } }
+    }
+
+    func update(armed: [(id: String, channel: Int?)], fallback: String?) {
+        state.withLock { $0.armed = armed; $0.fallback = fallback }
+    }
+
+    /// Velocity 0 is a note-off. Returns the tracks the note went to.
+    @Sendable public func route(pitch: Int, velocity: Double, channel: Int) -> [String] {
+        let key = channel * 128 + pitch
+        let targets: [String] = state.withLock { s in
+            if velocity > 0 {
+                var t = s.armed.filter { $0.channel == nil || $0.channel == channel }.map(\.id)
+                if s.armed.isEmpty, let f = s.fallback { t = [f] }
+                s.sounding[key] = t
+                return t
+            }
+            return s.sounding.removeValue(forKey: key) ?? []
+        }
+        guard let core else { return targets }
+        for id in targets {
+            core.send(velocity > 0 ? .noteOn(track: id, pitch: pitch, velocity: velocity) : .noteOff(track: id, pitch: pitch))
+        }
+        return targets
     }
 }

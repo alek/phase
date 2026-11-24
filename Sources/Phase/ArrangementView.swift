@@ -325,7 +325,6 @@ struct TrackHeader: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var recorder: Recorder
     @Environment(\.arrangeRowHeight) private var rowHeight
-    @EnvironmentObject var live: LiveState
     let track: Track
     let index: Int
     @State private var name = ""
@@ -465,7 +464,7 @@ struct TrackHeader: View {
                 BarFader(value: track.volumeDb, mapping: ValueMapping(min: -48, max: 6, log: false), defaultValue: -6, height: 12) { v in
                     studio.updateTrack(index, coalesce: "vol-\(track.id)") { $0.volumeDb = v }
                 }
-                LevelMeter(level: live.trackLevels[track.id] ?? 0).frame(height: 2)
+                LiveMeter(source: .track(track.id)).frame(height: 2)
             }
             .help(String(format: "Volume %+.1f dB", track.volumeDb))
             .frame(minWidth: compact ? 36 : 0, maxWidth: compact ? 36 : .infinity)

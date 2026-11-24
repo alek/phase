@@ -21,7 +21,10 @@ public final class MIDIHub {
     public var onChange: (() -> Void)?
     /// Note on/off from any connected MIDI source, delivered on main. Velocity 0...1 (0 means note
     /// off), channel 1–16, and the mach host time the note arrived.
-    public var onNoteInput: ((_ pitch: Int, _ velocity: Double, _ channel: Int, _ hostTime: UInt64) -> Void)?
+    public var onNoteInput: ((_ pitch: Int, _ velocity: Double, _ channel: Int, _ hostTime: UInt64, _ targets: [String]) -> Void)?
+    /// Plays a note at once, on the MIDI thread, before `onNoteInput` reaches main: returns the
+    /// track ids it went to. Set once, before notes arrive.
+    public var route: (@Sendable (_ pitch: Int, _ velocity: Double, _ channel: Int) -> [String])?
 
     public init?() {
         let status = MIDIClientCreateWithBlock("Phase" as CFString, &client) { [weak self] note in
@@ -59,7 +62,8 @@ public final class MIDIHub {
     }
 
     private func receive(_ list: UnsafePointer<MIDIEventList>) {
-        var events: [(Int, Double, Int, UInt64)] = []
+        var events: [(Int, Double, Int, UInt64, [String])] = []
+        let route = self.route
         for packet in list.unsafeSequence() {
             let count = Int(packet.pointee.wordCount)
             let stamp = packet.pointee.timeStamp != 0 ? packet.pointee.timeStamp : mach_absolute_time()
@@ -70,14 +74,18 @@ public final class MIDIHub {
                     guard w >> 28 == 0x2 else { continue } // MIDI 1.0 channel voice
                     let status = (w >> 16) & 0xF0, note = Int((w >> 8) & 0x7F), vel = Int(w & 0x7F)
                     let channel = Int((w >> 16) & 0x0F) + 1
-                    if status == 0x90 { events.append((note, Double(vel) / 127, channel, stamp)) }
-                    else if status == 0x80 { events.append((note, 0, channel, stamp)) }
+                    // Note-on with velocity 0 is a note-off.
+                    let v: Double
+                    if status == 0x90 { v = Double(vel) / 127 } else if status == 0x80 { v = 0 } else { continue }
+                    // Straight to the engine from here: the main thread only does the bookkeeping.
+                    let targets = route?(note, v, channel) ?? []
+                    events.append((note, v, channel, stamp, targets))
                 }
             }
         }
         guard !events.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
-            for (p, v, c, t) in events { self?.onNoteInput?(p, v, c, t) }
+            for (p, v, c, t, ids) in events { self?.onNoteInput?(p, v, c, t, ids) }
         }
     }
 

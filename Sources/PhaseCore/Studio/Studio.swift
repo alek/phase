@@ -13,15 +13,22 @@ public struct StudioError: LocalizedError {
 public final class LiveState: ObservableObject {
     @Published public internal(set) var isPlaying = false
     @Published public internal(set) var beat = 0.0
+    /// Beats of count-in left before a take starts (0 when not counting in).
+    @Published public internal(set) var countIn = 0.0
+    /// Pitches held by live input (on-screen keys, computer keyboard, MIDI in), per track id.
+    @Published public internal(set) var heldPitches: [String: Set<Int>] = [:]
+    /// Meters, scope and loudness: their own object, so the 30 Hz meter updates redraw only the
+    /// meters, not every view that follows the transport.
+    public let meters = MeterState()
+    /// Master loudness while playing.
+    public var loudness: Loudness { meters.loudness }
+}
+
+public final class MeterState: ObservableObject {
     @Published public internal(set) var masterLevel: Float = 0
     @Published public internal(set) var trackLevels: [String: Float] = [:]
     @Published public internal(set) var busLevels: [String: Float] = [:]
-    /// Beats of count-in left before a take starts (0 when not counting in).
-    @Published public internal(set) var countIn = 0.0
     @Published public internal(set) var scope: [Float] = []
-    /// Pitches held by live input (on-screen keys, computer keyboard, MIDI in), per track id.
-    @Published public internal(set) var heldPitches: [String: Set<Int>] = [:]
-    /// Master loudness while playing.
     @Published public internal(set) var loudness = Loudness()
 }
 
@@ -49,7 +56,9 @@ public struct ActivityEntry: Identifiable, Sendable {
 @MainActor
 public final class Studio: ObservableObject {
     @Published public private(set) var project: Project
-    @Published public var selectedTrackID: String?
+    @Published public var selectedTrackID: String? {
+        didSet { if selectedTrackID != oldValue { recorder.refreshMIDIRoute() } }
+    }
     @Published public var selectedClipID: String?
     /// The app's fretboard for set_fretboard (a request) and get_fretboard (nil); unset without a window.
     public var fretboard: (@MainActor (FretboardRequest?) throws -> [String: Any])?
@@ -114,8 +123,9 @@ public final class Studio: ObservableObject {
             self.midiInputs = hub.inputNames()
             self.sync() // re-resolve routes to devices that appeared or vanished
         }
-        hub.onNoteInput = { [weak self] pitch, velocity, channel, time in
-            self?.recorder.midiInput(pitch: pitch, velocity: velocity, channel: channel, hostTime: time)
+        hub.route = recorder.router.route
+        hub.onNoteInput = { [weak self] pitch, velocity, channel, time, targets in
+            self?.recorder.midiInput(pitch: pitch, velocity: velocity, channel: channel, hostTime: time, targets: targets)
         }
         sync()
     }
@@ -173,6 +183,7 @@ public final class Studio: ObservableObject {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
         plugins.sync(project)
+        recorder.refreshMIDIRoute()
         core.send(.load(CompiledProject(project, midi: midiHub, plugins: plugins.renders)))
     }
 
@@ -204,22 +215,25 @@ public final class Studio: ObservableObject {
     }
 
     private func poll() {
+        core.collectGarbage()
         let s = core.status
         if live.isPlaying != s.playing { live.isPlaying = s.playing }
         if abs(live.beat - s.beat) > 1e-6 { live.beat = s.beat }
-        live.masterLevel = s.masterPeak
+        if abs(live.countIn - s.countIn) > 0.01 || (s.countIn == 0 && live.countIn != 0) { live.countIn = s.countIn }
+        // Only what changed is published, so a silent, stopped song redraws nothing.
+        let m = live.meters
+        if m.masterLevel != s.masterPeak { m.masterLevel = s.masterPeak }
         var levels: [String: Float] = [:]
         for (i, id) in s.trackIDs.enumerated() where i < s.trackPeaks.count { levels[id] = s.trackPeaks[i] }
-        live.trackLevels = levels
+        if levels != m.trackLevels { m.trackLevels = levels }
         var busLevels: [String: Float] = [:]
         for (i, id) in s.busIDs.enumerated() where i < s.busPeaks.count { busLevels[id] = s.busPeaks[i] }
-        if busLevels != live.busLevels { live.busLevels = busLevels }
-        if abs(live.countIn - s.countIn) > 0.01 || (s.countIn == 0 && live.countIn != 0) { live.countIn = s.countIn }
-        live.scope = s.scope
+        if busLevels != m.busLevels { m.busLevels = busLevels }
+        if s.scope != m.scope { m.scope = s.scope }
         var l = Loudness()
         l.momentary = s.lufsMomentary; l.shortTerm = s.lufsShortTerm; l.integrated = s.lufsIntegrated
         l.truePeakDb = s.truePeakDb; l.limiterDb = s.masterLimiterDb
-        if l != live.loudness { live.loudness = l }
+        if l != m.loudness { m.loudness = l }
     }
 
     public func log(_ tool: String, _ detail: String, ok: Bool = true) {
@@ -358,6 +372,11 @@ public final class Studio: ObservableObject {
     public func noteOff(track: String, pitch: Int) {
         core.send(.noteOff(track: track, pitch: pitch))
         live.heldPitches[track]?.remove(pitch)
+    }
+
+    /// Shows a note the engine already got (from the MIDI thread) as held or released.
+    func showHeld(track: String, pitch: Int, on: Bool) {
+        if on { live.heldPitches[track, default: []].insert(pitch) } else { live.heldPitches[track]?.remove(pitch) }
     }
 
     /// Releases everything held by live input on every track.

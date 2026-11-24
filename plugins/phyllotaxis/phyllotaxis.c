@@ -30,6 +30,7 @@ enum {
     P_CYCLE, P_ARMS, P_QUANTIZE,
     P_MODE, P_SCALE, P_ROOT, P_LOW, P_OCTAVES, P_MAP,
     P_TIMBRE, P_DECAY, P_TONE, P_ACCENT, P_WIDTH, P_ECHO, P_LEVEL,
+    P_PRESS,
     P_COUNT
 };
 
@@ -48,6 +49,7 @@ static const int scaleSteps[][13] = { // intervals, -1 ends
 static const char *const roots[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 static const char *const maps[] = { "radius", "angle", "spiral arm" };
 static const char *const timbres[] = { "glass", "pluck", "mallet", "soft" };
+static const char *const presses[] = { "wait", "strike" };
 
 #define MAIN PHASE_PARAM_MAIN
 static const PhaseParam params[P_COUNT] = {
@@ -74,6 +76,7 @@ static const PhaseParam params[P_COUNT] = {
     [P_WIDTH]    = { "width", "Width", "", 0, 1, 0.7f, 0, 0, NULL, "Pans each seed by where it sits left or right" },
     [P_ECHO]     = { "echo", "Echo", "", 0, 1, 0.3f, 0, MAIN, NULL, "Ping-pong echo, a dotted eighth" },
     [P_LEVEL]    = { "level", "Level", "dB", -36, 6, -9, 0, 0, NULL, NULL },
+    [P_PRESS]    = { "press", "On key", "", 0, 1, 1, 1, MAIN, presses, "strike: a key plays the moment it's pressed, then the spiral carries on with it; wait: keys only change the notes the spiral picks from" },
 };
 
 static const char *const groups[P_COUNT] = {
@@ -82,6 +85,7 @@ static const char *const groups[P_COUNT] = {
     "Sweep", "Sweep", "Sweep",
     "Notes", "Notes", "Notes", "Notes", "Notes", "Notes",
     "Sound", "Sound", "Sound", "Sound", "Sound", "Sound", "Sound",
+    "Notes",
 };
 
 // MARK: Geometry (shared by playing and drawing)
@@ -198,11 +202,16 @@ static void set_param(PhaseInstance *self, uint32_t index, float value) {
     if (index < P_COUNT) m->v[index] = value;
 }
 
+static void strikeNow(Moire *m, int pitch, float velocity);
+
 static void note_on(PhaseInstance *self, int32_t pitch, float velocity) {
     Moire *m = self;
     if (pitch < 0 || pitch > 127) return;
-    for (int i = 0; i < m->heldCount; i++) if (m->held[i] == pitch) { m->heldVel[i] = velocity; return; }
-    if (m->heldCount < 128) { m->held[m->heldCount] = pitch; m->heldVel[m->heldCount++] = velocity; }
+    int found = 0;
+    for (int i = 0; i < m->heldCount; i++) if (m->held[i] == pitch) { m->heldVel[i] = velocity; found = 1; }
+    if (!found && m->heldCount < 128) { m->held[m->heldCount] = pitch; m->heldVel[m->heldCount++] = velocity; }
+    // A pressed key sounds at once (not at the spiral's next strike), unless the notes come from the scale.
+    if (iv(m->v, P_PRESS) == 1 && iv(m->v, P_MODE) != 2) strikeNow(m, pitch, velocity);
 }
 
 static void note_off(PhaseInstance *self, int32_t pitch) {
@@ -410,6 +419,18 @@ static void sequence(Moire *m, double b0, double b1, double bps, uint32_t frames
             }
         }
     }
+}
+
+// A key's own strike: where the first arm points now, further out the higher the note.
+static void strikeNow(Moire *m, int pitch, float velocity) {
+    Geo g; geo(m->v, &g);
+    double beat = m->playing ? m->beat : m->expected;
+    int low = iv(m->v, P_LOW), octaves = iv(m->v, P_OCTAVES);
+    if (octaves < 1) octaves = 1;
+    float r = (float)(pitch - low) / (12.0f * octaves);
+    r = r < 0.05f ? 0.05f : r > 1 ? 1 : r;
+    float x, y; place(armTurn(&g, 0, beat), r, &x, &y);
+    strike(m, pitch, 0.25f + 0.75f * velocity, x, 0);
 }
 
 static void process(PhaseInstance *self, float *left, float *right, uint32_t frames) {

@@ -370,3 +370,24 @@ struct CircleButton: View {
         .buttonStyle(.plain)
     }
 }
+
+/// A level meter that follows the engine on its own, so the view around it doesn't redraw with it.
+struct LiveMeter: View {
+    enum Source { case master, track(String), bus(String) }
+    @EnvironmentObject var meters: MeterState
+    let source: Source
+
+    var body: some View {
+        switch source {
+        case .master: LevelMeter(level: meters.masterLevel)
+        case .track(let id): LevelMeter(level: meters.trackLevels[id] ?? 0)
+        case .bus(let id): LevelMeter(level: meters.busLevels[id] ?? 0)
+        }
+    }
+}
+
+/// The master scope, redrawing on its own.
+struct LiveScope: View {
+    @EnvironmentObject var meters: MeterState
+    var body: some View { Scope(samples: meters.scope) }
+}

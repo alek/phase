@@ -73,6 +73,7 @@ final class AppModel: ObservableObject {
     /// The Claude window on macOS 12–14 (newer systems use a SwiftUI Window scene).
     var legacyClaudeWindow: NSWindow?
     let claude: ClaudeSession
+    let recents = RecentProjects()
 
     init() {
         studio = Studio()
@@ -82,6 +83,7 @@ final class AppModel: ObservableObject {
         server.onState = { [weak self] s in self?.serverState = s }
         server.start()
         installKeyMonitor()
+        recents.follow(studio.$fileURL)
         studio.fretboard = { [weak self] request in try self?.fretboard(request) ?? [:] }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.claude.stop() }
@@ -158,6 +160,16 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.json]
         panel.allowsOtherFileTypes = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try studio.open(url: url) } catch { alert("Couldn't open project", error) }
+    }
+
+    /// Opens a project from File ▸ Open Recent, dropping it from the list if it's gone.
+    func openRecent(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            recents.remove(url)
+            alert("Couldn't open project", CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: url.path]))
+            return
+        }
         do { try studio.open(url: url) } catch { alert("Couldn't open project", error) }
     }
 
@@ -253,6 +265,7 @@ private struct StudioRoot: View {
             .environmentObject(model)
             .environmentObject(model.studio)
             .environmentObject(model.studio.live)
+            .environmentObject(model.studio.live.meters)
             .environmentObject(model.typing)
             .environmentObject(model.harmony)
             .environmentObject(model.studio.recorder)
@@ -326,6 +339,7 @@ struct PhaseCommands: Commands {
                 }
             }
             Button("Open…") { model.openProject() }.keyboardShortcut("o")
+            OpenRecentMenu(recents: model.recents) { model.openRecent($0) }
         }
         CommandGroup(replacing: .saveItem) {
             Button("Save") { model.saveProject() }.keyboardShortcut("s")
@@ -364,6 +378,8 @@ struct PhaseCommands: Commands {
             Button("Record") { model.studio.recorder.toggleTake() }.keyboardShortcut("r")
             Divider()
             Button("All Notes Off") { model.studio.panic() }.keyboardShortcut(".", modifiers: [.command])
+            Divider()
+            AudioBufferPicker(host: model.studio.host)
         }
         CommandGroup(before: .windowList) {
             if #available(macOS 13, *), !legacy {
@@ -412,6 +428,26 @@ private struct ReopenClaude: ViewModifier {
         content.onAppear {
             if UserDefaults.standard.bool(forKey: ClaudeSession.openKey) { openClaude() }
         }
+    }
+}
+
+/// Transport › Audio Buffer: frames per hardware buffer. Smaller means less delay between a key
+/// (or MIDI note, or a sound coming in) and hearing it, at more CPU.
+struct AudioBufferPicker: View {
+    let host: AudioHost?
+    @AppStorage(AudioHost.bufferDefaultsKey) private var frames = 128
+
+    var body: some View {
+        Picker("Audio Buffer", selection: Binding(get: { frames }, set: { v in
+            frames = v
+            host?.setBufferFrames(v)
+        })) {
+            ForEach(AudioHost.bufferChoices, id: \.self) { n in
+                let ms = Double(n) / (host?.core.sampleRate ?? 48000) * 1000
+                Text(String(format: "%d samples (%.1f ms)%@", n, ms, n == 128 ? ", default" : "")).tag(n)
+            }
+        }
+        .disabled(host == nil)
     }
 }
 

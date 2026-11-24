@@ -202,6 +202,10 @@ public final class AudioCapture {
         try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev,
                                        UInt32(MemoryLayout<AudioDeviceID>.size)), "select \(device.name)")
 
+        // The same small buffer as playback, so what's played in arrives promptly.
+        var bufferFrames = UInt32(AudioHost.preferredBufferFrames)
+        AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &bufferFrames, u32)
+
         var hw = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         try check(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hw, &size), "read the input format")

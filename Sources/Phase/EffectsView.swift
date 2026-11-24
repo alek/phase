@@ -179,7 +179,6 @@ private struct BusRow: View {
 /// A bus's level, pan, mute and the tracks routed into it.
 struct BusControls: View {
     @EnvironmentObject var studio: Studio
-    @EnvironmentObject var live: LiveState
     let bus: Bus
     @State private var name = ""
 
@@ -196,7 +195,7 @@ struct BusControls: View {
                     BarFader(value: bus.volumeDb, mapping: ValueMapping(min: -48, max: 12, log: false), defaultValue: 0, height: 12) { v in
                         studio.updateBus(bus.id, coalesce: "busvol-\(bus.id)") { $0.volumeDb = v }
                     }
-                    LevelMeter(level: live.busLevels[bus.id] ?? 0).frame(height: 2)
+                    LiveMeter(source: .bus(bus.id)).frame(height: 2)
                 }
                 .frame(maxWidth: 160)
                 .help(String(format: "Bus level %+.1f dB", bus.volumeDb))
@@ -464,12 +463,12 @@ func effectColor(_ k: EffectKind) -> Color {
 /// Master loudness meters and one-click mastering: a basic chain, and matching a loudness target.
 struct MasteringPanel: View {
     @EnvironmentObject var studio: Studio
-    @EnvironmentObject var live: LiveState
+    @EnvironmentObject var meters: MeterState
     @State private var busy = false
     @State private var result: String?
 
     var body: some View {
-        let l = live.loudness
+        let l = meters.loudness
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Mastering").font(Theme.title(13)).foregroundStyle(Theme.ink)
