@@ -932,8 +932,11 @@ struct ClipView: View {
     let trackIndex: Int
     let ppb: Double
     @State private var drag: CGSize = .zero
-    /// The clip's start and end when an edge drag began.
-    @State private var trimFrom: (start: Double, end: Double)?
+    /// While an edge is dragged: the clip as it will be when the drag ends. Only drawn; the
+    /// project changes once, on release (changing it on every move made the clip shift under
+    /// the pointer, feeding the drag back into itself).
+    @State private var trimPreview: Clip?
+    @State private var hoveringEdge = false
 
     /// Beats by default; ⌘ held: sixteenths.
     private static func snap(_ beat: Double) -> Double {
@@ -944,24 +947,29 @@ struct ClipView: View {
     /// A grab strip on the clip's left or right edge: drag to trim (audio and notes stay put).
     private func edge(_ left: Bool) -> some View {
         Rectangle().fill(Color.white.opacity(0.001)).frame(width: 8)
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-            .gesture(DragGesture(minimumDistance: 1).onChanged { g in
-                if trimFrom == nil { trimFrom = (clip.start, clip.end) }
-                guard let from = trimFrom else { return }
-                studio.selectedClipID = clip.id
+            .onHover { inside in
+                guard inside != hoveringEdge else { return }
+                hoveringEdge = inside
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            // Measured in window coordinates, so the preview resizing the clip doesn't move them.
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { g in
+                if studio.selectedClipID != clip.id { studio.selectedClipID = clip.id }
                 let dx = g.translation.width / ppb
-                if left {
-                    let s = min(Self.snap(from.start + dx), from.end - 0.25)
-                    try? studio.trimClip(clip.id, start: s, coalesce: "trim-\(clip.id)")
-                } else {
-                    let e = max(Self.snap(from.end + dx), from.start + 0.25)
-                    try? studio.trimClip(clip.id, end: e, coalesce: "trim-\(clip.id)")
-                }
-            }.onEnded { _ in trimFrom = nil })
+                let next = left
+                    ? studio.trimmed(clip, start: min(Self.snap(clip.start + dx), clip.end - 0.25))
+                    : studio.trimmed(clip, end: max(Self.snap(clip.end + dx), clip.start + 0.25))
+                if let next, next != trimPreview { trimPreview = next }
+            }.onEnded { _ in
+                guard let t = trimPreview else { return }
+                trimPreview = nil
+                if t != clip { try? studio.trimClip(clip.id, start: t.start, end: t.end) }
+            })
             .help(left ? "Drag to trim the start (snaps to beats; ⌘ for sixteenths)" : "Drag to trim or extend the end (snaps to beats; ⌘ for sixteenths)")
     }
 
     var body: some View {
+        let clip = trimPreview ?? self.clip
         let color = Theme.track(track.colorIndex)
         let selected = studio.selectedClipID == clip.id
         let snappedDX = (Self.snap(clip.start + drag.width / ppb) - clip.start) * ppb
@@ -974,7 +982,7 @@ struct ClipView: View {
                 .lineLimit(1)
                 .padding(.horizontal, 8).padding(.top, 5)
             if let audio = clip.audio {
-                AudioWaveform(region: audio, seconds: clip.length * 60 / studio.project.tempo)
+                AudioWaveform(region: audio, seconds: clip.length * 60 / studio.project.tempo(at: clip.start))
                     .padding(EdgeInsets(top: rowHeight >= 46 ? 20 : 4, leading: 0, bottom: 4, trailing: 0))
             } else if rowHeight >= 46 {
                 MiniNotes(clip: clip, drums: track.patch.engine == .drums)
@@ -994,8 +1002,11 @@ struct ClipView: View {
         .offset(x: clip.start * ppb + 1.5 + snappedDX, y: 6 + drag.height)
         .zIndex(drag == .zero ? 0 : 1)
         .gesture(
-            DragGesture(minimumDistance: 3)
-                .onChanged { g in drag = g.translation; studio.selectedClipID = clip.id }
+            DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                .onChanged { g in
+                    drag = g.translation
+                    if studio.selectedClipID != clip.id { studio.selectedClipID = clip.id }
+                }
                 .onEnded { g in
                     // Lands on the beat grid (⌘: sixteenths). Option-drag leaves the clip and drops a copy.
                     let start = Self.snap(clip.start + g.translation.width / ppb)

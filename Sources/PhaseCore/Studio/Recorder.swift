@@ -246,11 +246,27 @@ public final class Recorder: ObservableObject {
         }
     }
 
-    /// What `track` has recorded so far in the current take: peaks, and seconds per peak.
-    public func livePeaks(for track: Track) -> (peaks: [Float], secondsPerPeak: Double)? {
+    /// What `track` has recorded so far in the current take: peaks, beats per peak, and the beat
+    /// (on the take's unwrapped timeline) its first peak belongs to. Timed exactly as the finished
+    /// take will be placed (the transport's start, input latency, the recording offset), so the
+    /// count-in and anything before the take's start fall before `firstBeat` + the skipped peaks.
+    /// Nil until the transport has started (during the count-in).
+    public func livePeaks(for track: Track) -> (peaks: [Float], beatsPerPeak: Double, firstBeat: Double)? {
         guard isRecording, armed.contains(track.id), let d = inputDevice(of: track), let cap = captures[d.uid],
-              let ch = track.audioInput?.channel, let peaks = cap.livePeaks(channel: ch) else { return nil }
-        return (peaks, Double(AudioCapture.peakBucket) / cap.sampleRate)
+              let ch = track.audioInput?.channel, let anchor = studio?.core.status.recordAnchor else { return nil }
+        let first = cap.takeFirstHostTime
+        guard first != 0, let peaks = cap.livePeaks(channel: ch) else { return nil }
+        let spb = 60 / anchor.tempo
+        let latency = cap.inputLatency + offset(for: d.uid) / 1000
+        let firstSeconds = (Double(first) - Double(anchor.hostTime)) / TimeAnchor.ticksPerSecond - latency
+        return (peaks, Double(AudioCapture.peakBucket) / cap.sampleRate / spb, anchor.beat + firstSeconds / spb)
+    }
+
+    /// How far the take has got, in beats on its unwrapped timeline (past the loop end when it
+    /// wraps). Nil during the count-in, before the transport starts.
+    public var takeElapsedBeats: Double? {
+        guard isRecording, let anchor = studio?.core.status.recordAnchor else { return nil }
+        return max(0, anchor.beat(at: mach_absolute_time()) - anchor.beat)
     }
 
     /// The loop the current take wraps around, if any.

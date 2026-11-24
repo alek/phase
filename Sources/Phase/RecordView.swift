@@ -665,10 +665,9 @@ struct RecordingBand: View {
     let ppb: Double
 
     var body: some View {
-        if recorder.isRecording, recorder.isArmed(track.id), let start = recorder.takeStart {
-            let spb = 60 / studio.project.tempo
+        // Nothing during the count-in: the take starts when the transport does.
+        if recorder.isRecording, recorder.isArmed(track.id), let start = recorder.takeStart, let elapsed = recorder.takeElapsedBeats {
             let loop = recorder.takeLoopRegion
-            let elapsed = recorder.takeStartedAt.map { Date().timeIntervalSince($0) / spb } ?? max(0, live.beat - start)
             let pass = fold(start + elapsed, loop).pass
             let from = pass == 0 ? start : (loop?.start ?? start)
             let to = live.beat
@@ -677,18 +676,21 @@ struct RecordingBand: View {
                 Canvas { ctx, size in
                     let band = CGRect(x: from * ppb, y: 6, width: (to - from) * ppb, height: size.height - 12)
                     let shape = Path(roundedRect: band, cornerRadius: 6)
+                    // An audio take replaces what it records over: hide the old clips under it.
+                    if track.isAudio { ctx.fill(shape, with: .color(Theme.body)) }
                     ctx.fill(shape, with: .color(Theme.red.opacity(0.18)))
                     ctx.stroke(shape, with: .color(Theme.red.opacity(0.7)), lineWidth: 1)
                     // What has come in so far, drawn as it records.
                     guard let peaks, !peaks.peaks.isEmpty else { return }
                     let mid = band.midY, half = band.height / 2 - 3
-                    let beatsPerPeak = peaks.secondsPerPeak / spb
+                    let beatsPerPeak = peaks.beatsPerPeak
                     // About one line per point: skip peaks when zoomed out, keeping the loudest.
                     let stride = max(1, Int((1 / (beatsPerPeak * ppb)).rounded(.down)))
                     var wave = Path()
-                    var i = 0
+                    // Skip what came in before the take's start (the count-in), as the finished take does.
+                    var i = max(0, Int(((start - peaks.firstBeat) / beatsPerPeak).rounded(.up)))
                     while i < peaks.peaks.count {
-                        let b = start + Double(i) * beatsPerPeak
+                        let b = peaks.firstBeat + Double(i) * beatsPerPeak
                         let f = fold(b, loop)
                         if f.pass == pass && f.beat <= to {
                             let pk = peaks.peaks[i..<min(i + stride, peaks.peaks.count)].max() ?? 0

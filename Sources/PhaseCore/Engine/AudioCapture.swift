@@ -246,6 +246,9 @@ public final class AudioCapture {
 
     public var isTaking: Bool { take.withLock { $0 != nil } }
 
+    /// Host time of the current take's first sample (0 before any has arrived).
+    public var takeFirstHostTime: UInt64 { take.withLock { $0?.firstHostTime ?? 0 } }
+
     /// Peaks recorded so far on `channel` in the current take (one per `peakBucket` samples).
     public func livePeaks(channel: Int) -> [Float]? {
         live.withLock { l in l.channels.firstIndex(of: channel).map { l.peaks[$0] } }

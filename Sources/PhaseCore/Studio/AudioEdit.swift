@@ -121,10 +121,10 @@ extension Studio {
         }
     }
 
-    /// Moves a clip's start and/or end (beats on the timeline) without moving what it plays: audio
-    /// stays where it sounds, notes stay on their beats. An audio clip can't reach past its file.
-    public func trimClip(_ id: String, start: Double? = nil, end: Double? = nil, coalesce: String? = nil) throws {
-        guard let c = clip(id) else { throw StudioError("No clip '\(id)'.") }
+    /// `c` with its start and/or end moved (beats on the timeline) without moving what it plays:
+    /// audio stays where it sounds, notes stay on their beats. An audio clip can't reach past its
+    /// file. Nil when that would leave nothing. Changes nothing (for previews while dragging).
+    public func trimmed(_ c: Clip, start: Double? = nil, end: Double? = nil) -> Clip? {
         let spb = 60 / project.tempo(at: c.start)
         var newStart = max(0, start ?? c.start)
         var newEnd = end ?? c.end
@@ -133,22 +133,31 @@ extension Studio {
             newStart = max(newStart, c.start - a.offset / spb)
             newEnd = min(newEnd, c.start + (data.seconds - a.offset) / spb)
         }
-        guard newEnd - newStart >= 0.05 else { throw StudioError("That leaves nothing of the clip.") }
+        guard newEnd - newStart >= 0.05 else { return nil }
         let delta = newStart - c.start
-        try updateClip(id, coalesce: coalesce) { clip in
-            clip.start = newStart
-            clip.length = newEnd - newStart
-            if clip.audio != nil {
-                clip.audio!.offset = max(0, clip.audio!.offset + delta * spb)
-            } else if delta != 0 {
-                clip.notes = clip.notes.compactMap { n in
-                    var m = n
-                    m.start -= delta
-                    if m.start < 0 { m.duration += m.start; m.start = 0 }
-                    return m.duration > 0.01 && m.start < clip.length ? m : nil
-                }
+        var clip = c
+        clip.start = newStart
+        clip.length = newEnd - newStart
+        if clip.audio != nil {
+            clip.audio!.offset = max(0, clip.audio!.offset + delta * spb)
+        } else if delta != 0 {
+            clip.notes = clip.notes.compactMap { n in
+                var m = n
+                m.start -= delta
+                if m.start < 0 { m.duration += m.start; m.start = 0 }
+                return m.duration > 0.01 && m.start < clip.length ? m : nil
             }
         }
+        return clip
+    }
+
+    /// Moves a clip's start and/or end (beats on the timeline) without moving what it plays
+    /// (see `trimmed`).
+    public func trimClip(_ id: String, start: Double? = nil, end: Double? = nil, coalesce: String? = nil) throws {
+        guard let c = clip(id) else { throw StudioError("No clip '\(id)'.") }
+        guard let t = trimmed(c, start: start, end: end) else { throw StudioError("That leaves nothing of the clip.") }
+        guard t != c else { return }
+        try updateClip(id, coalesce: coalesce) { $0 = t }
     }
 
     /// Where "Repeat to End" fills to: the end of everything else in the song (other clips,
