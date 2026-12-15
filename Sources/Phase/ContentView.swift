@@ -9,7 +9,9 @@ struct ContentView: View {
         VStack(spacing: 0) {
             TransportBar()
             Hairline()
-            if let stage = pluginStage {
+            if model.visualizer {
+                VisualizerView()
+            } else if let stage = pluginStage {
                 PluginStageView(index: stage.index, track: stage.track, plugin: stage.plugin)
             } else {
                 VSplitView {

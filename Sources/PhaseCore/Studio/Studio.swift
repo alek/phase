@@ -59,7 +59,12 @@ public final class Studio: ObservableObject {
     @Published public var selectedTrackID: String? {
         didSet { if selectedTrackID != oldValue { recorder.refreshMIDIRoute() } }
     }
-    @Published public var selectedClipID: String?
+    @Published public var selectedClipID: String? {
+        // Picking a clip outside a multiple selection ends it.
+        didSet { if let id = selectedClipID, !selectedClipIDs.contains(id) { selectedClipIDs = [] } else if selectedClipID == nil { selectedClipIDs = [] } }
+    }
+    /// Every selected clip when more than one is (⇧- or ⌘-click); empty when only `selectedClipID` is.
+    @Published public var selectedClipIDs: Set<String> = []
     /// The app's fretboard for set_fretboard (a request) and get_fretboard (nil); unset without a window.
     public var fretboard: (@MainActor (FretboardRequest?) throws -> [String: Any])?
     @Published public private(set) var fileURL: URL?
@@ -212,9 +217,14 @@ public final class Studio: ObservableObject {
     private func validateSelection() {
         if let id = selectedTrackID, project.trackIndex(id: id) == nil { selectedTrackID = project.tracks.first?.id }
         if let id = selectedClipID, project.clipLocation(id: id) == nil { selectedClipID = nil }
+        if selectedClipIDs.contains(where: { project.clipLocation(id: $0) == nil }) {
+            let kept = selectedClipIDs.filter { project.clipLocation(id: $0) != nil }
+            selectedClipIDs = kept.count > 1 ? kept : []
+        }
     }
 
     private func poll() {
+        host?.watchdog()
         core.collectGarbage()
         let s = core.status
         if live.isPlaying != s.playing { live.isPlaying = s.playing }
@@ -326,7 +336,18 @@ public final class Studio: ObservableObject {
         live.isPlaying = false
     }
 
-    public func togglePlay() { live.isPlaying ? stop() : play() }
+    /// Starts from the loop's start when the loop follows the song and the playhead is outside
+    /// it (before the first clip, or past the end), so a song trimmed to start later starts there.
+    public func togglePlay() {
+        if live.isPlaying { stop(); return }
+        let p = project
+        if p.loopEnabled, p.loopFollowsSong == true, live.beat < p.loopStart - 1e-6 || live.beat >= p.loopEnd {
+            play(from: p.loopStart)
+            live.beat = p.loopStart
+        } else {
+            play()
+        }
+    }
 
     /// Starts playing from `beat` exactly when mach host time `hostTime` sounds, so another app on this Mac
     /// (Basel) can start at the same instant.
@@ -345,9 +366,10 @@ public final class Studio: ObservableObject {
         live.beat = max(0, beat)
     }
 
-    /// Jumps to the start of the song (beat 0), or with `loop` to the start of the loop.
-    public func returnToStart(loop: Bool = false) {
-        let beat = loop && project.loopEnabled ? project.loopStart : 0
+    /// Jumps to the start of the loop (with the loop off, where the first clip starts), or with
+    /// `zero` to beat 0.
+    public func returnToStart(zero: Bool = false) {
+        let beat = zero ? 0 : project.loopEnabled ? project.loopStart : project.songStart
         seek(beat)
         revealBeat(beat)
     }

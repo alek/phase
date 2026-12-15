@@ -5,27 +5,40 @@ import SwiftUI
 struct AgentPanel: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.openClaude) private var openClaude
+    @AppStorage(AgentBackend.key) private var agent = AgentBackend.claude
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     status
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Claude, built in").font(Theme.title(12)).foregroundStyle(Theme.ink)
-                            Text("Opens Claude Code in its own window, already connected to this studio.")
-                                .font(Theme.label(11)).foregroundStyle(Theme.ink2)
-                                .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(agent.shortName), built in").font(Theme.title(12)).foregroundStyle(Theme.ink)
+                                Text("Opens \(agent.name) in its own window, already connected to this studio.")
+                                    .font(Theme.label(11)).foregroundStyle(Theme.ink2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button { openClaude() } label: {
+                                Text("Open \(agent.shortName)  ⌘K")
+                                    .font(Theme.title(12)).foregroundStyle(Theme.onInk)
+                                    .padding(.horizontal, 14).frame(height: 30)
+                                    .background(Capsule().fill(Theme.ink))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        Spacer()
-                        Button { openClaude() } label: {
-                            Text("Open Claude  ⌘K")
-                                .font(Theme.title(12)).foregroundStyle(Theme.onInk)
-                                .padding(.horizontal, 14).frame(height: 30)
-                                .background(Capsule().fill(Theme.ink))
+                        HStack(spacing: 10) {
+                            Picker("Agent", selection: Binding(get: { agent }, set: { model.claude.use($0) })) {
+                                ForEach(AgentBackend.allCases) { Text($0.name).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
+                            Text(agent == .opencode ? "Any model provider; set one up with opencode auth login." : "Anthropic's agent.")
+                                .font(Theme.label(11)).foregroundStyle(Theme.ink3)
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(14)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
@@ -34,6 +47,16 @@ struct AgentPanel: View {
                         title: "Claude Code in your own terminal",
                         detail: "Run once, then start a new session.",
                         code: "claude mcp add --transport http --scope user phase \(model.endpoint)")
+                    setupBlock(
+                        title: "OpenCode in your own terminal",
+                        detail: "Add to opencode.json (project) or ~/.config/opencode/opencode.json.",
+                        code: """
+                        {
+                          "mcp": {
+                            "phase": { "type": "remote", "url": "\(model.endpoint)", "enabled": true }
+                          }
+                        }
+                        """)
                     setupBlock(
                         title: "Claude Desktop and stdio clients",
                         detail: "Add to the client's MCP config. The bridge opens Phase if it isn't running.",

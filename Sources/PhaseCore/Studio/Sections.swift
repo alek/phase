@@ -172,10 +172,12 @@ extension Studio {
     @discardableResult
     public func harmonize(melody: Int, style: Harmonizer.Style, into target: Int? = nil, name: String? = nil, preset: String? = nil) throws -> Int {
         let mel = project.tracks[melody]
-        guard !mel.isAudio, mel.patch.engine != .drums else { throw StudioError("\(mel.name) has no melody to harmonize (drums or audio).") }
+        guard mel.patch.engine != .drums else { throw StudioError("\(mel.name) is a drum track: nothing to harmonize.") }
         let p0 = project
         let notes = Harmonizer.harmonize(mel, style: style) { p0.key(at: $0, track: mel) }
-        guard !notes.isEmpty else { throw StudioError("\(mel.name) has no notes to harmonize.") }
+        guard !notes.isEmpty else {
+            throw StudioError(mel.isAudio ? "\(mel.name) is audio: transcribe_audio_clip its clips first, then harmonize." : "\(mel.name) has no notes to harmonize.")
+        }
         let index: Int
         if let target {
             index = target

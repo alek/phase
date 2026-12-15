@@ -18,9 +18,9 @@ struct TransportBar: View {
 
             HStack(spacing: 8) {
                 CircleButton(symbol: "backward.end.fill", size: 28) {
-                    studio.returnToStart(loop: NSEvent.modifierFlags.contains(.option))
+                    studio.returnToStart(zero: NSEvent.modifierFlags.contains(.option))
                 }
-                .help("Return to the start of the song (Return). Option-click: the start of the loop.")
+                .help("Return to the start of the loop, where the song starts (Return). Option-click: bar 1.")
                 CircleButton(symbol: live.isPlaying ? "stop.fill" : "play.fill", size: 36, filled: true,
                              fill: live.isPlaying ? Theme.accent : Theme.ink, glyph: live.isPlaying ? .white : Theme.onInk) {
                     studio.togglePlay()
@@ -66,6 +66,9 @@ struct TransportBar: View {
             LiveScope()
                 .frame(minWidth: 0, maxWidth: 120, minHeight: 26, maxHeight: 26)
                 .layoutPriority(-1)
+                .contentShape(Rectangle())
+                .onTapGesture { model.visualizer.toggle() }
+                .help("Click for the visualizer: the live waveforms as particle fields (⇧⌘V)")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -84,6 +87,9 @@ struct TransportBar: View {
                 .padding(.trailing, 14)
         }
         .frame(height: 64)
+        // The bar stands in for the hidden title bar: drag it to move the window, double-click it
+        // to zoom (as System Settings › Desktop & Dock sets).
+        .background(TitleBarArea())
         .background(Theme.body)
     }
 
@@ -222,10 +228,11 @@ private struct ClaudeToggle: View {
     @Environment(\.openClaude) private var openClaude
 
     var body: some View {
+        let name = session.backend.shortName
         let (color, text): (Color, String) = {
             switch model.serverState {
-            case .starting: return (Theme.grey, "claude")
-            case .listening: return (Theme.green, "claude")
+            case .starting: return (Theme.grey, name.lowercased())
+            case .listening: return (Theme.green, name.lowercased())
             case .failed: return (Theme.red, "agent offline")
             }
         }()
@@ -237,15 +244,15 @@ private struct ClaudeToggle: View {
             if #available(macOS 13, *) {
                 ViewThatFits(in: .horizontal) {
                     pill(dot: dot, text: text, on: on)
-                    pill(dot: dot, text: "c", on: on, compact: true)
+                    pill(dot: dot, text: String(name.lowercased().prefix(1)), on: on, compact: true)
                 }
             } else {
                 pill(dot: dot, text: text, on: on)
             }
         }
         .buttonStyle(.plain)
-        .help(on ? "Hide Claude; the studio grows to fill the screen (⌘K opens it again)"
-                 : "Open Claude beside the studio, which shrinks to make room (⌘K). Setup for other agents is in the Agent tab.")
+        .help(on ? "Hide \(name); the studio grows to fill the screen (⌘K opens it again)"
+                 : "Open \(name) beside the studio, which shrinks to make room (⌘K). Choose Claude Code or OpenCode, or set up other agents, in the Agent tab.")
     }
 
     private func pill(dot: Color, text: String, on: Bool, compact: Bool = false) -> some View {

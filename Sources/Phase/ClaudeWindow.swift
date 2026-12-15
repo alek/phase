@@ -3,7 +3,7 @@ import PhaseCore
 import SwiftTerm
 import SwiftUI
 
-/// The second window: an embedded Claude Code session that drives the studio over MCP.
+/// The second window: an embedded Claude Code (or OpenCode) session that drives the studio over MCP.
 struct ClaudeWindow: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var session: ClaudeSession
@@ -47,22 +47,23 @@ private struct ClaudeHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text("claude").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink)
+            Text(session.backend.command).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink)
             HStack(spacing: 6) {
                 Circle().fill(serverColor).frame(width: 7, height: 7)
                 Text(serverText).font(Theme.label(11)).foregroundStyle(Theme.ink2).lineLimit(1)
             }
             .help(serverHelp)
             Spacer(minLength: 8)
+            AgentMenu()
             Button("Folder") { NSWorkspace.shared.open(ClaudeSession.workspace) }
                 .buttonStyle(HeaderButton())
-                .help("Show \(ClaudeSession.workspace.path), where Claude saves projects and exports")
+                .help("Show \(ClaudeSession.workspace.path), where \(session.backend.shortName) saves projects and exports")
             Button("Resume") { session.restart(resume: true) }
                 .buttonStyle(HeaderButton())
                 .help("Restart and continue the most recent conversation")
             Button("New") { session.restart() }
                 .buttonStyle(HeaderButton())
-                .help("Start a fresh Claude session")
+                .help("Start a fresh \(session.backend.shortName) session")
         }
         .padding(.leading, 80) // clear the traffic lights in the hidden title bar
         .padding(.trailing, 12)
@@ -95,6 +96,44 @@ private struct ClaudeHeader: View {
     }
 }
 
+/// Picks the agent the window runs; switching restarts the session with the other one.
+private struct AgentMenu: View {
+    @EnvironmentObject var session: ClaudeSession
+
+    var body: some View {
+        Menu {
+            Picker("Agent", selection: Binding(get: { session.backend }, set: { session.use($0) })) {
+                ForEach(AgentBackend.allCases) { Text($0.name).tag($0) }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button("Choose \(session.backend.command) Program…") { chooseAgentProgram(session) }
+        } label: {
+            Text("Agent").font(Theme.label(11))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .padding(.horizontal, 10).frame(height: 24)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.line, lineWidth: 1))
+        .help("Run Claude Code or OpenCode (any model provider) in this window")
+    }
+}
+
+/// Lets the user pick the agent's binary by hand when the search can't find it.
+@MainActor
+private func chooseAgentProgram(_ session: ClaudeSession) {
+    let backend = session.backend
+    let panel = NSOpenPanel()
+    panel.message = "Choose the \(backend.command) program"
+    panel.canChooseDirectories = false
+    panel.showsHiddenFiles = true
+    panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    UserDefaults.standard.set(url.path, forKey: backend.chosenPathKey)
+    session.restart()
+}
+
 private struct HeaderButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -109,6 +148,7 @@ private struct HeaderButton: ButtonStyle {
 /// The most recent tool call, so the link between the conversation and the studio stays visible.
 private struct ClaudeActivityStrip: View {
     @EnvironmentObject var studio: Studio
+    @EnvironmentObject var session: ClaudeSession
 
     var body: some View {
         HStack(spacing: 10) {
@@ -120,7 +160,7 @@ private struct ClaudeActivityStrip: View {
                 Spacer(minLength: 8)
                 Text("\(studio.activity.count) calls").font(Theme.value(11)).foregroundStyle(Theme.ink3)
             } else {
-                Text("Studio changes made by Claude show up here and in the studio window.")
+                Text("Studio changes made by \(session.backend.shortName) show up here and in the studio window.")
                     .font(Theme.label(11)).foregroundStyle(Theme.ink3)
                 Spacer()
             }
@@ -133,42 +173,36 @@ private struct ClaudeActivityStrip: View {
 
 private struct MissingClaude: View {
     @EnvironmentObject var session: ClaudeSession
-    private let install = "curl -fsSL https://claude.ai/install.sh | bash"
 
     var body: some View {
+        let b = session.backend
+        let cmd = b.command
         VStack(alignment: .leading, spacing: 12) {
-            Text("Claude Code wasn't found").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
-            Text("Phase runs the claude command-line tool in this window. Install it in Terminal, sign in once by running claude, then try again. If it is installed, choose the claude program; `command -v claude` in Terminal shows where it is.")
+            Text("\(b.name) wasn't found").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.ink)
+            Text(b == .claude
+                 ? "Phase runs the claude command-line tool in this window. Install it in Terminal, sign in once by running claude, then try again. If it is installed, choose the claude program; `command -v claude` in Terminal shows where it is."
+                 : "Phase runs the opencode command-line tool in this window. Install it in Terminal (or with Homebrew: brew install opencode), connect a model provider once with opencode auth login, then try again. If it is installed, choose the opencode program; `command -v opencode` in Terminal shows where it is.")
                 .font(Theme.label(12)).foregroundStyle(Theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                Text(install).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink).textSelection(.enabled)
+                Text(b.install).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ink).textSelection(.enabled)
                 Spacer()
-                CopyButton(text: install)
+                CopyButton(text: b.install)
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
             HStack(spacing: 8) {
                 Button("Try Again") { session.restart() }.buttonStyle(HeaderButton())
-                Button("Choose claude…") { choose() }.buttonStyle(HeaderButton())
-                    .help("Already installed? Pick the claude program (Terminal: command -v claude)")
+                Button("Choose \(cmd)…") { chooseAgentProgram(session) }.buttonStyle(HeaderButton())
+                    .help("Already installed? Pick the \(cmd) program (Terminal: command -v \(cmd))")
+                Button("Use \(b == .claude ? AgentBackend.opencode.name : AgentBackend.claude.name)") {
+                    session.use(b == .claude ? .opencode : .claude)
+                }
+                .buttonStyle(HeaderButton())
             }
         }
         .frame(maxWidth: 460)
         .padding(24)
-    }
-}
-
-extension MissingClaude {
-    private func choose() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose the claude program"
-        panel.canChooseDirectories = false
-        panel.showsHiddenFiles = true
-        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        UserDefaults.standard.set(url.path, forKey: ClaudeSession.chosenPathKey)
-        session.restart()
     }
 }
 
@@ -178,7 +212,7 @@ private struct ExitedSession: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Text("Claude session ended").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink)
+            Text("\(session.backend.shortName) session ended").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.ink)
             if let code, code != 0 {
                 Text("Exit code \(code)").font(Theme.value(11)).foregroundStyle(Theme.ink3)
             }

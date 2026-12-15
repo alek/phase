@@ -77,6 +77,8 @@ struct PianoRoll: View {
     @AppStorage("rollChordStamp") private var stamp = ""
     @AppStorage("rollChordStrip") private var showChords = true
     @StateObject private var horizontal = HorizontalOffset()
+    /// The row under the pointer in the grid, and the beat there (for the key it's spelled in).
+    @State private var hover: (pitch: Int, beat: Double)?
 
     private var drums: Bool { track.patch.engine == .drums }
 
@@ -97,6 +99,10 @@ struct PianoRoll: View {
                             ZStack(alignment: .topLeading) {
                                 gridCanvas(color: color)
                                     .gesture(editGesture)
+                                    .modifier(RowHover(rowH: rowH, ppb: ppb) { loc in
+                                        let next = loc.map { (topPitch - Int($0.y / rowH), clip.start + $0.x / ppb) }
+                                        if next?.0 != hover?.pitch { hover = next }
+                                    })
                                 ClipPlayhead(clipStart: clip.start, clipLength: clip.length, ppb: ppb,
                                              height: CGFloat(topPitch - bottomPitch + 1) * rowH)
                                 RollFollower(clipStart: clip.start, clipLength: clip.length, ppb: ppb)
@@ -346,6 +352,13 @@ struct PianoRoll: View {
     private var keys: some View {
         let held = live.heldPitches[track.id] ?? []
         let color = Theme.track(track.colorIndex)
+        // The hovered row's key lights up and says its note, spelled in the key at that point.
+        let hovered = hover.map { h -> (Int, String) in
+            if drums { return (h.pitch, MusicTheory.drumDisplayNames[h.pitch] ?? MusicTheory.noteName(h.pitch)) }
+            let scale = studio.project.keyRegions(from: h.beat, to: h.beat + 0.001, track: track).first?.scale
+            let names = HarmonicSpace.spelling(for: scale)
+            return (h.pitch, names[((h.pitch % 12) + 12) % 12] + "\(h.pitch / 12 - 1)")
+        }
         return Canvas { ctx, size in
             for p in bottomPitch...topPitch {
                 let y = CGFloat(topPitch - p) * rowH
@@ -357,6 +370,12 @@ struct PianoRoll: View {
                              at: CGPoint(x: 8, y: y + rowH / 2), anchor: .leading)
                 }
                 ctx.fill(Path(CGRect(x: 0, y: y + rowH - 0.5, width: size.width, height: 0.5)), with: .color(Theme.line))
+                if let (hp, name) = hovered, hp == p {
+                    if !held.contains(p) { ctx.fill(Path(r), with: .color(Theme.accent.opacity(black ? 0.75 : 0.35))) }
+                    ctx.draw(Text(name).font(Theme.label(min(11, max(9, rowH - 1))).weight(.semibold)).foregroundColor(black ? .white : Theme.ink),
+                             at: CGPoint(x: size.width - 4, y: y + rowH / 2), anchor: .trailing)
+                    continue
+                }
                 let label: String? = drums ? MusicTheory.drumDisplayNames[p] : (p % 12 == 0 ? MusicTheory.noteName(p) : nil)
                 if let label, rowH >= 9 {
                     ctx.draw(Text(label).font(Theme.label(min(10, rowH - 2))).foregroundColor(black ? Theme.onInk : Theme.ink2),
@@ -488,8 +507,10 @@ struct PianoRoll: View {
             }
             .onEnded { g in
                 defer { mode = nil }
-                let moved = abs(g.translation.width) > 2 || abs(g.translation.height) > 2
-                if mode == .move && !moved {
+                let moved = abs(g.translation.width) > 3 || abs(g.translation.height) > 3
+                // A click without a drag deletes the note, wherever on it: on short notes the
+                // resize strip at the end covered half the note, so clicks there did nothing.
+                if (mode == .move || mode == .resize) && !moved, editIndex < base.count {
                     var notes = base
                     notes.remove(at: editIndex)
                     write(notes)
@@ -566,6 +587,23 @@ struct ClipPlayhead: View {
             Rectangle().fill(Theme.accent).frame(width: 1.5, height: height)
                 .offset(x: local * ppb)
                 .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Reports where the pointer is over the view (nil when it leaves). macOS 13+; older systems
+/// have no hover location in SwiftUI, so nothing is reported there.
+private struct RowHover: ViewModifier {
+    let rowH: Double, ppb: Double
+    let report: (CGPoint?) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 13.0, *) {
+            content.onContinuousHover { phase in
+                if case let .active(pt) = phase { report(pt) } else { report(nil) }
+            }
+        } else {
+            content
         }
     }
 }

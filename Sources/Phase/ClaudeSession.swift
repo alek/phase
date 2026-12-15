@@ -1,7 +1,7 @@
 import AppKit
 import SwiftTerm
 
-/// Runs the `claude` CLI in a pseudo-terminal, wired to this app's MCP server.
+/// Runs the `claude` CLI (or `opencode`, per `AgentBackend`) in a pseudo-terminal, wired to this app's MCP server.
 /// The terminal view outlives its window so closing the Claude window keeps the conversation.
 @MainActor
 final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProcessTerminalViewDelegate {
@@ -20,6 +20,8 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
 
     let endpoint: String
     private var claudePath: String?
+    /// The agent this session runs; follows the setting each time a session starts.
+    @Published private(set) var backend = AgentBackend.current
 
     /// Where Claude runs: a visible folder for saved projects and exports.
     static let workspace: URL = {
@@ -28,9 +30,13 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
         return url
     }()
 
-    static let systemPrompt = """
+    static let systemPrompt = instructions(tools: "mcp__phase")
+
+    /// What Phase tells the agent; `tools` is how its CLI names the Phase MCP tools.
+    static func instructions(tools: String) -> String {
+        """
         You are running inside Phase, a macOS synthesizer studio, in a terminal window next to the studio window. \
-        The user watches the studio while you work. Control it only through the mcp__phase tools: \
+        The user watches the studio while you work. Control it only through the \(tools) tools: \
         build tracks, design sounds, write notes, mix and export. Every change appears live in the app and can be undone with the history tool. \
         Call get_project before editing so you know the current state, use analyze_mix to check levels since you can't hear, \
         and keep replies short. When you create a track or write its part, fill in its key and about (update_track) so the track's About page \
@@ -38,6 +44,7 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
         bar by bar. After writing a pitched part, give it a chart with set_fretboard (its chords at song beats, each with a scale) \
         so the fretboard shows what to play over it. Save projects and exports under \(workspace.path) unless the user says otherwise.
         """
+    }
 
     init(endpoint: String) {
         self.endpoint = endpoint
@@ -50,11 +57,27 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
         default: break
         }
         state = .locating
+        backend = .current
+        let backend = backend
+        launches += 1
+        let token = launches
         Task {
-            claudePath = await Self.locateClaude()
+            let found = await Self.locate(backend)
+            guard token == launches else { return } // restarted (or switched agents) while searching
+            claudePath = found
             guard let path = claudePath else { state = .missing; return }
             launch(path: path, resume: resume)
         }
+    }
+
+    private var launches = 0
+
+    /// Switches agents; a session that was started (or failed to) restarts fresh with the new one.
+    func use(_ new: AgentBackend) {
+        UserDefaults.standard.set(new.rawValue, forKey: AgentBackend.key)
+        guard new != backend else { return }
+        window?.title = new.shortName
+        if state == .idle { backend = new } else { restart() }
     }
 
     func restart(resume: Bool = false) {
@@ -96,6 +119,7 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
     func attach(to window: NSWindow?) {
         self.window = window
         guard let window else { return }
+        if window.title != backend.shortName { window.title = backend.shortName } // Window menu and Mission Control
         if observed !== window {
             observed = window
             if let o = closeObserver { NotificationCenter.default.removeObserver(o) }
@@ -161,9 +185,18 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
         view.caretColor = NSColor(srgbRed: 1, green: 0.357, blue: 0.122, alpha: 1)
         view.optionAsMetaKey = false
 
-        var args = ["--mcp-config", mcpConfigFile().path,
+        var args: [String]
+        var extraEnv: [String] = []
+        switch backend {
+        case .claude:
+            args = ["--mcp-config", mcpConfigFile().path,
                     "--allowedTools", "mcp__phase",
                     "--append-system-prompt", Self.systemPrompt]
+        case .opencode:
+            // OpenCode merges OPENCODE_CONFIG over the user's own config, so their providers and models still apply.
+            args = []
+            extraEnv.append("OPENCODE_CONFIG=\(openCodeConfigFile().path)")
+        }
         if resume { args.append("--continue") }
 
         // A login shell gives the CLI the user's PATH (Homebrew, ~/.local/bin, nvm…); "$@" passes
@@ -173,6 +206,7 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
             if let v = ProcessInfo.processInfo.environment[key] { env.append("\(key)=\(v)") }
         }
         env.append("PHASE_MCP_URL=\(endpoint)")
+        env += extraEnv
         // The binary's own folder goes first so a node-based install finds its node.
         let dir = (path as NSString).deletingLastPathComponent
         env.append("PATH=\(dir):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
@@ -193,19 +227,41 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
 
     /// Writes the MCP config that points the CLI at this app, so it works without `claude mcp add`.
     private func mcpConfigFile() -> URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Phase", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("claude-mcp.json")
-        let config: [String: Any] = ["mcpServers": ["phase": ["type": "http", "url": endpoint]]]
-        if let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
-            try? data.write(to: url)
-        }
+        let url = Self.supportDirectory.appendingPathComponent("claude-mcp.json")
+        Self.write(["mcpServers": ["phase": ["type": "http", "url": endpoint]]], to: url)
         return url
     }
 
+    /// Writes OpenCode's config: the studio's MCP server plus Phase's instructions (OpenCode's
+    /// counterpart of --append-system-prompt). Kept in Application Support so a user's own opencode.json is untouched.
+    private func openCodeConfigFile() -> URL {
+        let dir = Self.supportDirectory
+        let notes = dir.appendingPathComponent("opencode-instructions.md")
+        try? Self.instructions(tools: "phase_*").write(to: notes, atomically: true, encoding: .utf8)
+        let url = dir.appendingPathComponent("opencode.json")
+        Self.write([
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": ["phase": ["type": "remote", "url": endpoint, "enabled": true, "oauth": false]],
+            "instructions": [notes.path],
+        ], to: url)
+        return url
+    }
+
+    private static var supportDirectory: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Phase", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func write(_ config: [String: Any], to url: URL) {
+        if let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+            try? data.write(to: url)
+        }
+    }
+
     /// A `claude` binary the user picked by hand when the search finds none.
-    nonisolated static let chosenPathKey = "claudePath"
+    nonisolated static let chosenPathKey = AgentBackend.claude.chosenPathKey
 
     /// The user's login shell if it takes `-l -i -c` like sh (zsh, bash); fish and others fall back to zsh.
     nonisolated static var userShell: String {
@@ -217,27 +273,28 @@ final class ClaudeSession: NSObject, ObservableObject, @preconcurrency LocalProc
 
     /// Finds `claude`: a path the user chose, then the user's shell with its startup files (so PATH set in
     /// .zshrc or .bash_profile and the installer's `alias claude=…` count), then the usual install places.
-    nonisolated static func locateClaude() async -> String? {
+    nonisolated static func locateClaude() async -> String? { await locate(.claude) }
+
+    /// Finds the agent's binary the same way: chosen path, the user's shell, then the usual install places.
+    nonisolated static func locate(_ backend: AgentBackend) async -> String? {
         let fm = FileManager.default
-        if let chosen = UserDefaults.standard.string(forKey: chosenPathKey), fm.isExecutableFile(atPath: chosen) { return chosen }
-        if let found = await shellLookup(), fm.isExecutableFile(atPath: found) { return found }
+        let name = backend.command
+        if let chosen = UserDefaults.standard.string(forKey: backend.chosenPathKey), fm.isExecutableFile(atPath: chosen) { return chosen }
+        if let found = await shellLookup(name), fm.isExecutableFile(atPath: found) { return found }
         let home = fm.homeDirectoryForCurrentUser.path
-        var candidates = [
-            "\(home)/.claude/local/claude", "\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
-            "\(home)/.npm-global/bin/claude", "\(home)/.bun/bin/claude", "\(home)/.volta/bin/claude", "\(home)/Library/pnpm/claude",
-        ]
+        var candidates = backend.candidates(home: home)
         let nvm = "\(home)/.nvm/versions/node"
-        for v in ((try? fm.contentsOfDirectory(atPath: nvm)) ?? []).sorted().reversed() { candidates.append("\(nvm)/\(v)/bin/claude") }
+        for v in ((try? fm.contentsOfDirectory(atPath: nvm)) ?? []).sorted().reversed() { candidates.append("\(nvm)/\(v)/bin/\(name)") }
         return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
 
-    /// Asks an interactive login shell where `claude` is; gives up after a few seconds if a startup file hangs.
-    nonisolated private static func shellLookup() async -> String? {
+    /// Asks an interactive login shell where `name` is; gives up after a few seconds if a startup file hangs.
+    nonisolated private static func shellLookup(_ name: String) async -> String? {
         await withCheckedContinuation { cont in
             DispatchQueue.global().async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: userShell)
-                p.arguments = ["-l", "-i", "-c", "printf '\\n__PHASE__%s\\n' \"$(command -v claude)\""]
+                p.arguments = ["-l", "-i", "-c", "printf '\\n__PHASE__%s\\n' \"$(command -v \(name))\""]
                 p.environment = ["HOME": NSHomeDirectory(), "USER": NSUserName(), "TERM": "dumb", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
                 let out = Pipe()
                 p.standardOutput = out

@@ -35,6 +35,7 @@ func barStride(ppb: Double, beatsPerBar: Double, minPoints: Double) -> Double {
 
 struct ArrangementView: View {
     @EnvironmentObject var studio: Studio
+    @EnvironmentObject var model: AppModel
     @AppStorage("arrangeZoom") private var storedPPB: Double = 22
     /// Dev aid: PHASE_ZOOM=<points per beat> starts at that zoom without saving it.
     @State private var testZoom = ProcessInfo.processInfo.environment["PHASE_ZOOM"].flatMap(Double.init)
@@ -79,7 +80,7 @@ struct ArrangementView: View {
         let heights = p.tracks.map { t in staves[t.id].map { ScoreMetrics(g: g, staves: $0).height } ?? CGFloat(rowHeight) }
 
         VStack(spacing: 0) {
-            if p.tracks.isEmpty {
+            if p.tracks.isEmpty && !model.emptyProject {
                 EmptyArrangement()
             } else {
                 // The column header and ruler sit above the vertical scroll view, so they stay put
@@ -253,10 +254,11 @@ struct ColumnHeader: View {
 
 struct EmptyArrangement: View {
     @EnvironmentObject var studio: Studio
+    @EnvironmentObject var model: AppModel
     var body: some View {
         VStack(spacing: 14) {
             Text("Start with a sound").font(.system(size: 22, weight: .semibold)).foregroundStyle(Theme.ink)
-            Text("Pick an instrument below, or ask your agent to write something.").font(Theme.label(12)).foregroundStyle(Theme.ink2)
+            Text("Pick an instrument below, start empty, or ask your agent to write something.").font(Theme.label(12)).foregroundStyle(Theme.ink2)
             HStack(spacing: 8) {
                 ForEach(Array(["808 Kit", "Fat Bass", "Warm Pad", "FM E-Piano"].enumerated()), id: \.offset) { i, name in
                     Button { _ = try? studio.addTrack(preset: name) } label: {
@@ -270,6 +272,18 @@ struct EmptyArrangement: View {
                     }
                     .buttonStyle(.plain)
                 }
+                // The timeline with no tracks, to add, record or import from there.
+                Button { model.emptyProject = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.dashed").font(.system(size: 10))
+                        Text("Empty project").font(Theme.label(12))
+                    }
+                    .foregroundStyle(Theme.ink2)
+                    .padding(.horizontal, 12).frame(height: 30)
+                    .overlay(Capsule().stroke(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -361,12 +375,12 @@ struct TrackHeader: View {
                             .frame(minWidth: compact ? 44 : 0, maxWidth: .infinity, alignment: .leading)
                             .layoutPriority(1)
                             .onTapGesture(count: 2) {
-                                if NSEvent.modifierFlags.contains(.option) { startRename() } else {
+                                if NSEvent.modifierFlags.contains(.option) {
                                     studio.selectedTrackID = track.id
                                     model.editorTab = .effects
-                                }
+                                } else { startRename() }
                             }
-                            .help("Double-click for the track's effects. Option-double-click (or right-click › Rename) to rename.")
+                            .help("Double-click to rename. Option-double-click (or right-click › Effects) for the track's effects.")
                     }
                     if let key = track.key, !editing, !compact {
                         Text(key).font(Theme.label(11)).foregroundStyle(Theme.ink3).lineLimit(1)
@@ -395,7 +409,15 @@ struct TrackHeader: View {
                         .labelMenuStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                         .help(connected ? "MIDI out: \(route.device), channel \(route.channel). Click to change the channel." : "\(route.device) is not connected")
                     } else {
-                        Text(track.patch.instrumentName).font(Theme.label(11)).foregroundStyle(Theme.ink2)
+                        // Click to play the track's notes on another instrument.
+                        Menu { InstrumentChoices(index: index, track: track) } label: {
+                            HStack(spacing: 3) {
+                                Text(track.patch.instrumentName).font(Theme.label(11)).foregroundStyle(Theme.ink2).lineLimit(1)
+                                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(Theme.ink3)
+                            }
+                        }
+                        .labelMenuStyle().buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                        .help("Change the instrument playing this track; its notes stay as they are")
                     }
                     if !compact, let bus = track.output.flatMap({ id in studio.project.busList.first { $0.id == id } }) {
                         Text("→ \(bus.name)").font(Theme.label(11)).foregroundStyle(Theme.ink2).lineLimit(1)
@@ -417,9 +439,17 @@ struct TrackHeader: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { studio.selectedTrackID = track.id }
+        .onValueChange(of: model.renamingTrackID) { id in
+            guard id == track.id else { return }
+            model.renamingTrackID = nil
+            startRename()
+        }
         .contextMenu {
             Button("Effects…") { studio.selectedTrackID = track.id; model.editorTab = .effects }
             Button("Rename…") { startRename() }
+            if !track.isAudio {
+                Menu("Instrument") { InstrumentChoices(index: index, track: track) }
+            }
             Divider()
             Button("Duplicate Track") { _ = studio.duplicateTrack(index) }
             Button("Move Up") { studio.moveTrack(from: index, to: index - 1) }.disabled(index == 0)
@@ -912,7 +942,7 @@ struct TrackLane: View {
             })
 
             ForEach(track.clips) { clip in
-                ClipView(clip: clip, track: track, trackIndex: index, ppb: ppb)
+                ClipView(clip: clip, track: track, trackIndex: index, ppb: ppb, group: model.clipDrag)
             }
             RecordingBand(track: track, ppb: ppb)
         }
@@ -921,6 +951,16 @@ struct TrackLane: View {
         .overlay(alignment: .bottom) { Hairline() }
         .help("Click to move the playhead; double-click empty space to create a clip")
     }
+}
+
+/// The clip being dragged (or whose edge is), for the other selected clips to follow. Its own
+/// object so only the clips redraw while it changes.
+@MainActor
+final class ClipGroupDrag: ObservableObject {
+    struct Move: Equatable { let leader: String; let beats: Double; let height: CGFloat }
+    struct Trim: Equatable { let leader: String; let left: Bool; let beats: Double }
+    @Published var move: Move?
+    @Published var trim: Trim?
 }
 
 struct ClipView: View {
@@ -937,6 +977,13 @@ struct ClipView: View {
     /// the pointer, feeding the drag back into itself).
     @State private var trimPreview: Clip?
     @State private var hoveringEdge = false
+    /// The drag of whichever selected clip is being dragged, which the others follow.
+    @ObservedObject var group: ClipGroupDrag
+
+    /// The clips that move with this one: the whole selection when this clip is in it.
+    private var companions: Set<String> {
+        studio.isClipSelected(clip.id) ? studio.selectedClips : [clip.id]
+    }
 
     /// Beats by default; ⌘ held: sixteenths.
     private static func snap(_ beat: Double) -> Double {
@@ -954,25 +1001,53 @@ struct ClipView: View {
             }
             // Measured in window coordinates, so the preview resizing the clip doesn't move them.
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { g in
-                if studio.selectedClipID != clip.id { studio.selectedClipID = clip.id }
+                if !studio.isClipSelected(clip.id) { studio.selectedClipID = clip.id }
                 let dx = g.translation.width / ppb
                 let next = left
                     ? studio.trimmed(clip, start: min(Self.snap(clip.start + dx), clip.end - 0.25))
                     : studio.trimmed(clip, end: max(Self.snap(clip.end + dx), clip.start + 0.25))
-                if let next, next != trimPreview { trimPreview = next }
+                if let next, next != trimPreview {
+                    trimPreview = next
+                    // The other selected clips' edges move by as much as this one's.
+                    let d = left ? next.start - clip.start : next.end - clip.end
+                    let trim = ClipGroupDrag.Trim(leader: clip.id, left: left, beats: d)
+                    if group.trim != trim { group.trim = trim }
+                }
             }.onEnded { _ in
                 guard let t = trimPreview else { return }
                 trimPreview = nil
-                if t != clip { try? studio.trimClip(clip.id, start: t.start, end: t.end) }
+                group.trim = nil
+                guard t != clip else { return }
+                let others = companions
+                if others.count > 1 {
+                    try? studio.trimClips(others, start: left ? t.start - clip.start : nil, end: left ? nil : t.end - clip.end)
+                } else {
+                    try? studio.trimClip(clip.id, start: t.start, end: t.end)
+                }
             })
-            .help(left ? "Drag to trim the start (snaps to beats; ⌘ for sixteenths)" : "Drag to trim or extend the end (snaps to beats; ⌘ for sixteenths)")
+            .help(left ? "Drag to trim the start (snaps to beats; ⌘ for sixteenths). Trims every selected clip." : "Drag to trim or extend the end (snaps to beats; ⌘ for sixteenths). Trims every selected clip.")
+    }
+
+    /// While another selected clip's edge is dragged: this clip trimmed to match.
+    private var followerTrim: Clip? {
+        guard let t = group.trim, t.leader != clip.id, studio.isClipSelected(clip.id), studio.selectedClips.contains(t.leader) else { return nil }
+        return t.left ? studio.trimmed(clip, start: clip.start + t.beats) : studio.trimmed(clip, end: clip.end + t.beats)
+    }
+
+    /// While another selected clip is dragged: how far this one moves with it (points).
+    private var followerMove: CGSize? {
+        guard let m = group.move, m.leader != clip.id, studio.isClipSelected(clip.id), studio.selectedClips.contains(m.leader) else { return nil }
+        return CGSize(width: m.beats * ppb, height: m.height)
     }
 
     var body: some View {
-        let clip = trimPreview ?? self.clip
+        let clip = trimPreview ?? followerTrim ?? self.clip
         let color = Theme.track(track.colorIndex)
-        let selected = studio.selectedClipID == clip.id
-        let snappedDX = (Self.snap(clip.start + drag.width / ppb) - clip.start) * ppb
+        let selected = studio.isClipSelected(clip.id)
+        let follow = followerMove
+        let snappedDX = follow?.width ?? (Self.snap(clip.start + drag.width / ppb) - clip.start) * ppb
+        let dy = follow?.height ?? drag.height
+        let moving = drag != .zero || follow != nil
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         ZStack(alignment: .topLeading) {
             shape.fill(color.opacity(track.mute ? 0.35 : 1))
@@ -996,16 +1071,19 @@ struct ClipView: View {
         }
         .clipShape(shape)
         .overlay {
-            if selected || drag != .zero { shape.inset(by: -2.5).stroke(Theme.ink, lineWidth: 1.5) }
+            if selected || moving { shape.inset(by: -2.5).stroke(Theme.ink, lineWidth: 1.5) }
         }
         .frame(width: max(clip.length * ppb - 3, 6), height: rowHeight - 12)
-        .offset(x: clip.start * ppb + 1.5 + snappedDX, y: 6 + drag.height)
-        .zIndex(drag == .zero ? 0 : 1)
+        .offset(x: clip.start * ppb + 1.5 + snappedDX, y: 6 + dy)
+        .zIndex(moving ? 1 : 0)
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .global)
                 .onChanged { g in
                     drag = g.translation
-                    if studio.selectedClipID != clip.id { studio.selectedClipID = clip.id }
+                    if !studio.isClipSelected(clip.id) { studio.selectedClipID = clip.id }
+                    let beats = Self.snap(clip.start + g.translation.width / ppb) - clip.start
+                    let move = ClipGroupDrag.Move(leader: clip.id, beats: beats, height: g.translation.height)
+                    if group.move != move { group.move = move }
                 }
                 .onEnded { g in
                     // Lands on the beat grid (⌘: sixteenths). Option-drag leaves the clip and drops a copy.
@@ -1013,7 +1091,16 @@ struct ClipView: View {
                     let dRows = Int((g.translation.height / rowHeight).rounded())
                     let dest = max(0, min(studio.project.tracks.count - 1, trackIndex + dRows))
                     drag = .zero
-                    if NSEvent.modifierFlags.contains(.option) {
+                    group.move = nil
+                    let others = companions
+                    if others.count > 1 {
+                        // The selected clips keep their places relative to this one.
+                        if NSEvent.modifierFlags.contains(.option) {
+                            _ = try? studio.duplicateClips(others, by: start - clip.start, tracks: dRows)
+                        } else {
+                            try? studio.moveClips(others, by: start - clip.start, tracks: dRows)
+                        }
+                    } else if NSEvent.modifierFlags.contains(.option) {
                         _ = try? studio.duplicateClip(clip.id, start: start, toTrack: dest == trackIndex ? nil : dest)
                     } else {
                         try? studio.moveClip(clip.id, start: start, toTrack: dest == trackIndex ? nil : dest)
@@ -1021,7 +1108,13 @@ struct ClipView: View {
                 }
         )
         .simultaneousGesture(TapGesture().onEnded {
-            studio.selectedClipID = clip.id
+            // ⇧ or ⌘: add the clip to the selection (or take it out), to move or trim several at once.
+            if !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty {
+                studio.toggleClipSelection(clip.id)
+            } else {
+                studio.selectedClipID = clip.id
+                studio.selectedClipIDs = []
+            }
             studio.selectedTrackID = track.id
         })
         .simultaneousGesture(TapGesture(count: 2).onEnded { model.editorTab = .notes })

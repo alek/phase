@@ -273,6 +273,11 @@ public struct Project: Codable, Equatable, Sendable {
         return "\(prefix)\(nextId)"
     }
 
+    /// Beat where the first clip starts (0 if empty).
+    public var songStart: Double {
+        tracks.flatMap(\.clips).map(\.start).min() ?? 0
+    }
+
     /// Beat where the last clip ends (0 if empty).
     public var songEnd: Double {
         tracks.flatMap(\.clips).map(\.end).max() ?? 0
@@ -285,9 +290,9 @@ public struct Project: Codable, Equatable, Sendable {
         return end > 0 ? max(bar, ceil(end / bar - 1e-9) * bar) : bar * 4
     }
 
-    /// Sets the loop to every bar of the song.
+    /// Sets the loop to the whole song: from where its first clip starts to its last bar.
     public mutating func fitLoopToSong() {
-        loopStart = 0
+        loopStart = songStart
         loopEnd = songLoopEnd
     }
 

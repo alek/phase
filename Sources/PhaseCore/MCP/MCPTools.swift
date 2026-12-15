@@ -101,7 +101,11 @@ public final class MCPTools {
     the notes each part plays, the song key), and get_project with include_notes or get_clip gives exact notes. \
     After writing a pitched part, give it a fretboard chart with set_fretboard (the chords it plays over, at song beats, \
     each with a scale) so the user can see what to play over it on the Harmony tab's fretboard; get_fretboard shows what is on screen.
-    Recorded audio: analyze_audio_clip measures a take and suggests fixes; process_audio cleans and transforms it (highpass, dehum, \
+    Recorded audio: analyze_audio_clip measures a take and suggests fixes, and listens to it as music (key, chords on the song's \
+    beats, each bar's rhythm as sixteenth steps, timing feel, range): record a guitar, analyze it, then \
+    accompany_audio_clip adds keys, pad, bass, drums or arp on its chords and rhythm in one call (progression overrides the \
+    chords), or write parts by hand (add_chords on its chords, add_drum_pattern from its patterns, bass on its roots). transcribe_audio_clip writes the take \
+    into its clip as notes so get_chords, analyze_harmony and harmonize read it like any part. process_audio cleans and transforms it (highpass, dehum, \
     declick, denoise, normalize, strip_silence, trim_silence, stretch, pitch, speed, reverse, render any effect into it, consolidate); \
     edit_audio_clip sets clip gain and fades; trim_clip and split_clip edit any clip. record count_in_bars clicks a metronome before a take.
     Buses: add_bus / route_track send tracks into a submix with its own chain (add_effect target = the bus name). glitch_submix glitches \
@@ -213,6 +217,32 @@ public final class MCPTools {
 
     func noteJSON(_ n: Note) -> JSONDict {
         ["pitch": n.pitch, "name": MusicTheory.noteName(n.pitch), "start": r4(n.start), "duration": r4(n.duration), "velocity": r4(n.velocity)]
+    }
+
+    /// The musical reading of a recorded clip (analyze_audio_clip, transcribe_audio_clip).
+    func listeningJSON(_ l: ClipListening, attacks: Bool) -> JSONDict {
+        let key = l.keys.first?.scale
+        let meter = studio.project.meterMap
+        func bar(_ b: Double) -> Int { meter.position(at: b + 1e-6).bar + 1 }
+        var d: JSONDict = [
+            "key": key?.spelledName ?? NSNull(),
+            "key_alternatives": l.keys.dropFirst().map(\.scale.spelledName),
+            "texture": l.texture,
+            "notes_at_once": l.polyphony,
+            "chords": l.chords.map { sp -> JSONDict in
+                ["from_beat": r4(sp.start), "to_beat": r4(sp.end), "bar": bar(sp.start), "chord": sp.chord.symbol(in: key)]
+            },
+            "range": l.lowest.map { lo in ["low": MusicTheory.noteName(lo), "high": MusicTheory.noteName(l.highest ?? lo)] as JSONDict } ?? NSNull(),
+            "tempo_estimate": l.tempoEstimate ?? NSNull(),
+            "song_tempo": studio.project.tempo,
+            "timing": ["median_ms": r1(l.timingMs), "spread_ms": r1(l.timingSpreadMs),
+                       "feel": abs(l.timingMs) < 8 ? "on the grid" : (l.timingMs > 0 ? "behind the beat" : "ahead of the beat")] as JSONDict,
+            "attacks_per_beat": r1(l.attacksPerBeat * 10) / 10,
+            "common_bar_pattern": l.commonPattern ?? NSNull(),
+            "bars": l.bars.prefix(64).map { ["bar": $0.bar, "pattern": $0.pattern, "rms_db": r1($0.rmsDb)] as JSONDict },
+        ]
+        if attacks { d["attacks"] = l.onsets.prefix(512).map { ["beat": r4($0.beat), "strength": r1($0.strength * 10) / 10] as JSONDict } }
+        return d
     }
 
     func clipJSON(_ c: Clip, notes: Bool) -> JSONDict {
@@ -945,8 +975,19 @@ public final class MCPTools {
             return self.clipJSON(s.clip(id)!, notes: false)
         }
 
-        tool("analyze_audio_clip", "Measure a recorded clip: length, peak, RMS, noise floor, DC offset, clipped samples, mains hum (50/60 Hz) and silence at the edges, with suggested process_audio steps.",
-             O(["clip": S("Clip id")], ["clip"]), readOnly: true) { a in
+        tool("analyze_audio_clip", """
+            Measure a recorded clip and listen to what it plays. Sound: length, peak, RMS, noise floor, DC offset, clipped samples, \
+            mains hum (50/60 Hz), silence at the edges, with suggested process_audio steps. Music (on the song's beats, so parts can \
+            be written to fit): key (with alternatives), texture (chords or single notes), chords as a lead sheet would show them \
+            with start/end beats and bars, range, a tempo estimate from the playing, timing against the sixteenth grid (median ms \
+            late/early and spread), attacks per beat, and each bar's attack pattern as sixteenth steps (X strong, x soft, . none: \
+            use it for drums or a bass that locks with the recording) with its level. Pass notes: true for the attacks themselves. \
+            To build MIDI parts around a recorded guitar: analyze_audio_clip, then add tracks (add_chords on the chords, \
+            add_drum_pattern on the patterns, add_notes in the key); transcribe_audio_clip makes the recording readable by \
+            get_chords, analyze_harmony and harmonize.
+            """,
+             O(["clip": S("Clip id"), "music": B("Listen for key, chords and rhythm (default true)"),
+                "notes": B("Also list every attack (beat, strength) (default false)")], ["clip"]), readOnly: true) { a in
             guard let id = a.str("clip") else { throw StudioError("Missing clip.") }
             let x = try s.analyzeAudioClip(id)
             var tips: [String] = []
@@ -956,9 +997,72 @@ public final class MCPTools {
             if x.clippedSamples > 0 { tips.append("declick, then lower gain (\(x.clippedSamples) clipped samples; clipping can't be fully undone)") }
             if x.silenceStart > 0.3 || x.silenceEnd > 0.3 { tips.append("trim_silence") }
             if x.peakDb < -12 { tips.append("normalize") }
-            return ["seconds": r4(x.seconds), "peak_db": r1(x.peakDb), "rms_db": r1(x.rmsDb), "noise_floor_db": r1(x.noiseFloorDb),
+            var out: JSONDict = ["seconds": r4(x.seconds), "peak_db": r1(x.peakDb), "rms_db": r1(x.rmsDb), "noise_floor_db": r1(x.noiseFloorDb),
                     "dc_offset": r4(x.dcOffset), "clipped_samples": x.clippedSamples, "hum_50hz_db": r1(x.hum50Db), "hum_60hz_db": r1(x.hum60Db),
-                    "silence_start_seconds": r4(x.silenceStart), "silence_end_seconds": r4(x.silenceEnd), "suggested": tips] as JSONDict
+                    "silence_start_seconds": r4(x.silenceStart), "silence_end_seconds": r4(x.silenceEnd), "suggested": tips]
+            if a.bool("music") ?? true {
+                let l = try await s.listenToAudioClip(id)
+                out["music"] = self.listeningJSON(l, attacks: a.bool("notes") ?? false)
+            }
+            return out
+        }
+
+        tool("accompany_audio_clip", """
+            Build a band around a recording in one step: listens to an audio clip (a guitar take), then adds new tracks over the \
+            same stretch of the song that play its chords on its rhythm: keys (comping on the take's strong strums), pad \
+            (sustained), bass (roots and slash basses on the strong strums), drums (kick on the downbeat and the take's strong \
+            off-backbeat attacks, snare on the backbeat, hats in eighths or sixteenths for busy playing, a crash at the start) and \
+            arp (eighth-note arpeggios). progression (chord symbols, one per bar from the clip's first bar, repeating) replaces \
+            the chords heard: use it when analyze_audio_clip misreads a chord or to reharmonize. Returns the key, the chords used \
+            and the new track ids; refine them like any track (set_synth, transform_notes, add_effect), and duplicate_clip fill \
+            "song" to carry the parts on.
+            """,
+             O(["clip": S("Clip id of a recorded (audio) clip"),
+                "parts": ["type": "array", "items": ["type": "string", "enum": AccompanyPart.allCases.map(\.rawValue)],
+                          "description": "Parts to add (default keys, bass, drums)"],
+                "rhythm": E(["follow", "sustain", "pulse"], "Keys and bass: follow the take's strong strums (default), sustain one chord per change, or pulse every beat"),
+                "progression": ["type": ["string", "array"], "items": ["type": "string"], "description": "Chords to play instead of the ones heard, one per bar: \"Em C G D\" or [\"Em\", \"C\"]"],
+                "presets": ["type": "object", "description": "Sound per part, e.g. {\"keys\": \"Lush Rhodes\", \"bass\": \"Taurus Bass\"} (list_presets)"]], ["clip"])) { a in
+            guard let id = a.str("clip") else { throw StudioError("Missing clip.") }
+            let parts = try (a["parts"] as? [Any])?.map { v -> AccompanyPart in
+                guard let s = v as? String, let p = AccompanyPart(rawValue: s.lowercased()) else {
+                    throw StudioError("Unknown part '\(v)'. Parts: \(AccompanyPart.allCases.map(\.rawValue).joined(separator: ", ")).")
+                }
+                return p
+            } ?? [.keys, .bass, .drums]
+            let rhythm = try a.str("rhythm").map { r -> AccompanyRhythm in
+                guard let x = AccompanyRhythm(rawValue: r.lowercased()) else { throw StudioError("rhythm is follow, sustain or pulse.") }
+                return x
+            } ?? .follow
+            var progression: [String]?
+            if let str = a["progression"] as? String { progression = str.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "|" }).map(String.init) }
+            else if let arr = a["progression"] as? [Any] { progression = arr.compactMap { $0 as? String } }
+            var presets: [AccompanyPart: String] = [:]
+            for (k, v) in (a["presets"] as? [String: Any]) ?? [:] {
+                guard let part = AccompanyPart(rawValue: k.lowercased()), let name = v as? String else { continue }
+                guard Presets.named(name) != nil else { throw StudioError("No preset '\(name)'. Call list_presets.") }
+                presets[part] = name
+            }
+            let r = try await s.accompany(clip: id, parts: parts, rhythm: rhythm, progression: progression, presets: presets)
+            return ["key": r.listening.keys.first?.scale.spelledName ?? NSNull(),
+                    "chords": r.chords.map { ["from_beat": r4($0.start), "to_beat": r4($0.end), "chord": $0.symbol] as JSONDict },
+                    "tracks": r.tracks.map { made in ["part": made.part.rawValue, "track": made.id, "name": s.project.tracks.first { $0.id == made.id }?.name ?? ""] as JSONDict },
+                    "rhythm_pattern": r.listening.commonPattern ?? NSNull()] as JSONDict
+        }
+
+        tool("transcribe_audio_clip", """
+            Write what a recorded clip plays into it as notes: chord voicings (bass + the pitch classes heard) for strummed or \
+            picked chords, or the single-note line for riffs and melodies. The audio still plays as recorded (audio tracks never \
+            play notes); the notes let get_chords, analyze_harmony, the chord lane, harmonize and get_clip read the recording like \
+            any part. Re-run after trimming or processing it. Returns the same musical reading as analyze_audio_clip.
+            """,
+             O(["clip": S("Clip id of a recorded (audio) clip"),
+                "mode": E(["auto", "chords", "notes"], "auto (default): by how many notes sound at once; chords; notes: a single-note line")], ["clip"])) { a in
+            guard let id = a.str("clip") else { throw StudioError("Missing clip.") }
+            let l = try await s.transcribeAudioClip(id, mode: a.str("mode") ?? "auto")
+            var out = self.listeningJSON(l, attacks: false)
+            out["notes_written"] = l.notes.count
+            return out
         }
 
         tool("process_audio", """
@@ -1189,7 +1293,7 @@ public final class MCPTools {
             let id = try a["track"].map { p.tracks[try s.trackIndex($0)].id }
             let spans = p.chordSpans(track: id, from: max(0, a.num("from") ?? 0), to: a.num("to"))
             var all = Track(id: "song", name: "song", colorIndex: 0)
-            all.clips = p.tracks.filter { $0.patch.engine != .drums && !$0.isAudio && !$0.mute }.flatMap(\.clips)
+            all.clips = p.tracks.filter { $0.patch.engine != .drums && !$0.mute }.flatMap(\.clips)
             let key = HarmonicSpace.keys(of: all, limit: 1).first?.scale
             let meter = p.meterMap
             func bar(_ b: Double) -> Int { (meter.bars(from: 0, to: b + 1e-6).last?.index ?? 0) + 1 }
@@ -1459,7 +1563,7 @@ public final class MCPTools {
         typealias HS = HarmonicSpace
         let p = studio.project
         let bar = Double(p.beatsPerBar)
-        let pitched = p.tracks.filter { $0.patch.engine != .drums && !$0.isAudio }
+        let pitched = p.tracks.filter { $0.patch.engine != .drums && (!$0.isAudio || $0.clips.contains { !$0.notes.isEmpty }) }
         let end = pitched.flatMap(\.clips).map(\.end).max() ?? 0
         guard end > 0 else { throw StudioError("No pitched notes in the song yet.") }
         let from = max(0, a.num("from") ?? 0)

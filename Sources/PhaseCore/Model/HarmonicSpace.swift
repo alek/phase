@@ -388,7 +388,7 @@ public enum HarmonicSpace {
     /// (C major = A minor = D dorian…), so the tonic is read from emphasis: which pitch class
     /// sounds longest, starts and ends the part, and sits lowest.
     public static func keys(of track: Track, limit: Int = 3) -> [KeyFit] {
-        guard track.patch.engine != .drums, !track.isAudio else { return [] }
+        guard track.patch.engine != .drums else { return [] }
         let notes = track.clips.flatMap(sounding).sorted { $0.start < $1.start }
         guard !notes.isEmpty else { return [] }
         let w = pitchWeights(of: track)

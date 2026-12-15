@@ -134,6 +134,26 @@ public final class Recorder: ObservableObject {
         updateInput()
     }
 
+    /// The visualizer is showing: keep the input open so it can draw what comes in.
+    public func setVisualizerOpen(_ open: Bool) {
+        visualizerOpen = open
+        updateInput()
+    }
+    private var visualizerOpen = false
+
+    /// What's coming in right now: the last `count` samples of the selected audio track's input
+    /// (or, without one, the loudest channel of the record input), and the input's name.
+    public func liveInput(count: Int) -> (samples: [Float], name: String)? {
+        if let id = monitoredTrackID, let t = studio?.project.tracks.first(where: { $0.id == id }), t.isAudio,
+           let d = inputDevice(of: t), let ch = t.audioInput?.channel, let cap = captures[d.uid] {
+            return (cap.recentSamples(channel: ch, count: count), "\(t.name) · \(d.label(ch))")
+        }
+        guard let d = device, let cap = captures[d.uid] else { return nil }
+        let lv = cap.levels()
+        let ch = lv.indices.max { lv[$0] < lv[$1] } ?? 0
+        return (cap.recentSamples(channel: ch, count: count), "\(d.name) · \(d.label(ch))")
+    }
+
     /// The record panel is showing: keep the input open so its meters move.
     public func setPanelOpen(_ open: Bool) {
         panelOpen = open
@@ -185,7 +205,7 @@ public final class Recorder: ObservableObject {
     private func updateInput() {
         guard audioEnabled else { return }
         var wanted: [String: AudioInputDevice] = [:]
-        if (panelOpen || isRecording), let d = device { wanted[d.uid] = d }
+        if (panelOpen || isRecording || visualizerOpen), let d = device { wanted[d.uid] = d }
         for t in armedAudioTracks { if let d = inputDevice(of: t) { wanted[d.uid] = d } }
         if let id = monitoredTrackID, let t = studio?.project.tracks.first(where: { $0.id == id }), t.isAudio, let d = inputDevice(of: t) {
             wanted[d.uid] = d

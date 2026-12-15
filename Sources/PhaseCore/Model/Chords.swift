@@ -184,8 +184,9 @@ public enum Chords {
         guard to > from else { return [] }
         // Every sounding note, sorted by start.
         var notes: [(start: Double, end: Double, pitch: Int)] = []
-        for t in tracks where t.patch.engine != .drums && !t.isAudio {
-            for c in t.clips where c.audio == nil && c.end > from && c.start < to {
+        // Audio tracks count through the notes transcribed into their clips (transcribe_audio_clip).
+        for t in tracks where t.patch.engine != .drums {
+            for c in t.clips where c.end > from && c.start < to {
                 notes += HarmonicSpace.sounding(c).filter { $0.end > from && $0.start < to }
             }
         }

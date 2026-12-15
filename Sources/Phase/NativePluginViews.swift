@@ -163,3 +163,32 @@ struct InstrumentPluginPanel: View {
         return [p.help.isEmpty ? p.name : p.help, choices].filter { !$0.isEmpty }.joined(separator: ". ")
     }
 }
+
+/// Every instrument a track can switch to, keeping its clips: the presets by category, then
+/// the instrument plugins. The current one is ticked.
+struct InstrumentChoices: View {
+    @EnvironmentObject var studio: Studio
+    let index: Int
+    let track: Track
+
+    var body: some View {
+        let groups = Dictionary(grouping: Presets.all, by: \.category).sorted { $0.key < $1.key }
+        ForEach(groups, id: \.key) { cat, list in
+            Menu(cat) {
+                ForEach(list, id: \.name) { pr in
+                    Button((pr.patch == track.patch ? "✓ " : "") + "\(pr.name) (\(pr.patch.engine.rawValue))") {
+                        try? studio.setSynth(index, preset: pr.name)
+                    }
+                }
+            }
+        }
+        let plugins = NativePlugins.shared.instruments
+        if !plugins.isEmpty {
+            Section("Instrument plugins") {
+                ForEach(plugins) { p in
+                    Button((track.patch.external?.plugin == p.id ? "✓ " : "") + p.name) { try? studio.setInstrument(index, plugin: p) }
+                }
+            }
+        }
+    }
+}

@@ -140,7 +140,9 @@ extension Studio {
         clip.length = newEnd - newStart
         if clip.audio != nil {
             clip.audio!.offset = max(0, clip.audio!.offset + delta * spb)
-        } else if delta != 0 {
+        }
+        // Notes (on audio clips, the transcription) stay on their beats.
+        if delta != 0 || clip.notes.contains(where: { $0.start >= clip.length }) {
             clip.notes = clip.notes.compactMap { n in
                 var m = n
                 m.start -= delta
@@ -202,7 +204,7 @@ extension Studio {
                     // The last copy stops at the end.
                     let keep = until - s
                     if k.audio != nil { k.audio!.fadeOut = nil }
-                    else { k.notes = k.notes.filter { $0.start < keep }.map { var n = $0; n.duration = min(n.duration, keep - n.start); return n } }
+                    if !k.notes.isEmpty { k.notes = k.notes.filter { $0.start < keep }.map { var n = $0; n.duration = min(n.duration, keep - n.start); return n } }
                     k.length = keep
                 }
                 t.clips.append(k)
@@ -233,7 +235,8 @@ extension Studio {
                 right.audio!.offset += at * spb
                 left.audio!.fadeOut = nil
                 right.audio!.fadeIn = nil
-            } else {
+            }
+            do {
                 left.notes = c.notes.filter { $0.start < at }.map { var n = $0; n.duration = min(n.duration, at - n.start); return n }
                 right.notes = c.notes.filter { $0.start >= at }.map { var n = $0; n.start -= at; return n }
             }
@@ -359,6 +362,8 @@ extension Studio {
             if op != .consolidate { a.gainDb = c.audio?.gainDb; a.fadeIn = c.audio?.fadeIn; a.fadeOut = c.audio?.fadeOut }
             c.audio = a
             c.length = newLength
+            // A transcription no longer matches audio that moved in time or pitch.
+            if [.reverse, .stripSilence, .stretch, .pitch, .speed].contains(op) { c.notes = [] }
         }
         return result.detail
     }

@@ -143,6 +143,11 @@ public final class AudioCapture {
     /// Decaying peak per channel. Written by the audio thread, read by the UI (a torn read only
     /// shows a stale meter).
     private let meters: UnsafeMutablePointer<Float>
+    /// The last `recentSize` samples of every channel (a ring per channel), for live visuals.
+    /// Written by the audio thread; a torn read only shows a slightly mixed frame.
+    public static let recentSize = 4096
+    private let recent: UnsafeMutablePointer<Float>
+    private var recentW = 0
     private let take = UnfairLock<Take?>(initialState: nil)
     /// Samples per point of the live waveform drawn while a take records.
     public static let peakBucket = 256
@@ -185,6 +190,8 @@ public final class AudioCapture {
         abl = AudioBufferList.allocate(maximumBuffers: channels)
         meters = .allocate(capacity: channels)
         meters.initialize(repeating: 0, count: channels)
+        recent = .allocate(capacity: channels * AudioCapture.recentSize)
+        recent.initialize(repeating: 0, count: channels * AudioCapture.recentSize)
 
         var desc = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
                                              componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
@@ -202,9 +209,15 @@ public final class AudioCapture {
         try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev,
                                        UInt32(MemoryLayout<AudioDeviceID>.size)), "select \(device.name)")
 
-        // The same small buffer as playback, so what's played in arrives promptly.
+        // The same small buffer as playback, so what's played in arrives promptly. Only ever
+        // smaller than the device has now: growing it (when this is also the output device)
+        // stalls the playback engine.
+        var current: UInt32 = 0, currentSize = u32
+        AudioUnitGetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &current, &currentSize)
         var bufferFrames = UInt32(AudioHost.preferredBufferFrames)
-        AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &bufferFrames, u32)
+        if current == 0 || bufferFrames < current {
+            AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &bufferFrames, u32)
+        }
 
         var hw = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
@@ -237,6 +250,15 @@ public final class AudioCapture {
         scratch.deallocate()
         free(abl.unsafeMutablePointer)
         meters.deallocate()
+        recent.deallocate()
+    }
+
+    /// The most recent `count` samples of `channel` (up to `recentSize`), oldest first.
+    public func recentSamples(channel: Int, count: Int) -> [Float] {
+        guard channel >= 0, channel < channels else { return [] }
+        let n = min(count, AudioCapture.recentSize), size = AudioCapture.recentSize
+        let w = recentW, base = recent + channel * size
+        return (0..<n).map { base[(w - n + $0 + size) % size] }
     }
 
     /// Peak level per channel since the last call (decaying).
@@ -351,7 +373,10 @@ public final class AudioCapture {
             var pk: Float = 0
             for i in 0..<n { pk = max(pk, abs(p[i])) }
             meters[c] = max(meters[c] * decay, pk)
+            let ring = recent + c * AudioCapture.recentSize
+            for i in 0..<n { ring[(recentW + i) % AudioCapture.recentSize] = p[i] }
         }
+        recentW = (recentW + n) % AudioCapture.recentSize
         take.withLock { cur in
             guard let t = cur else { return }
             if t.written - t.read + n > t.capacity { t.dropped += n; return }

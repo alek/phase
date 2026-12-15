@@ -68,6 +68,14 @@ final class AppModel: ObservableObject {
     @Published var exportMessage: String?
     /// Track whose instrument plugin fills the window (its full view), if any.
     @Published var pluginStage: String?
+    /// The project was started empty on purpose: show the timeline instead of "Start with a sound".
+    @Published var emptyProject = false
+    /// A drag of one of several selected clips, which the rest follow.
+    let clipDrag = ClipGroupDrag()
+    /// Track whose name field the Track menu's Rename opened.
+    @Published var renamingTrackID: String?
+    /// The visualizer fills the window (View › Visualizer).
+    @Published var visualizer = false
     let typing = MusicalTyping()
     let harmony = HarmonyModel()
     /// The Claude window on macOS 12–14 (newer systems use a SwiftUI Window scene).
@@ -117,9 +125,12 @@ final class AppModel: ObservableObject {
             guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
             if typing.keyDown(event.keyCode, isRepeat: event.isARepeat, studio: studio) { return nil }
             switch event.keyCode {
+            case 53 where visualizer: visualizer = false; return nil
+            case 53 where pluginStage != nil: pluginStage = nil; return nil
             case 49: studio.togglePlay(); return nil
             case 36: studio.returnToStart(); return nil
             case 51, 117:
+                if studio.selectedClips.count > 1 { studio.removeClips(studio.selectedClips); return nil }
                 if let id = studio.selectedClipID { try? studio.removeClip(id); return nil }
                 return event
             default: return event
@@ -332,7 +343,7 @@ struct PhaseCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Project") { model.studio.newProject() }.keyboardShortcut("n")
+            Button("New Project") { model.emptyProject = false; model.studio.newProject() }.keyboardShortcut("n")
             Menu("New from Template") {
                 ForEach(Studio.templates, id: \.name) { t in
                     Button(t.name) { model.studio.newProject(template: t) }
@@ -357,6 +368,8 @@ struct PhaseCommands: Commands {
             Button("Zoom Out") { NotificationCenter.default.post(name: .arrangeZoom, object: "out") }.keyboardShortcut("-")
             Button("Zoom to Fit Song") { NotificationCenter.default.post(name: .arrangeZoom, object: "fit") }.keyboardShortcut("0")
             FollowPlayheadToggle()
+            Button(model.visualizer ? "Hide Visualizer" : "Visualizer") { model.visualizer.toggle() }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
             ScoreModeToggle()
             ChordLaneToggle()
             Divider()
@@ -385,17 +398,22 @@ struct PhaseCommands: Commands {
             if #available(macOS 13, *), !legacy {
                 OpenClaudeButton()
             } else {
-                Button("Claude") { model.showClaudeWindow() }.keyboardShortcut("k")
+                Button { model.showClaudeWindow() } label: { AgentTitle() }.keyboardShortcut("k")
             }
-            Button("Arrange Studio and Claude") { model.claude.arrange() }.keyboardShortcut("k", modifiers: [.command, .option])
+            Button { model.claude.arrange() } label: { AgentTitle(prefix: "Arrange Studio and ") }.keyboardShortcut("k", modifiers: [.command, .option])
             Divider()
         }
         CommandMenu("Track") {
             Button("Add Track") { _ = try? model.studio.addTrack(preset: "Init Saw") }.keyboardShortcut("t", modifiers: [.command, .shift])
             Button("Unmute All") { model.studio.unmuteAll() }.keyboardShortcut("u", modifiers: [.command, .option])
             Divider()
-            Button("Delete Selected Clip  (Delete)") {
-                if let id = model.studio.selectedClipID { try? model.studio.removeClip(id) }
+            Button("Rename Track…") {
+                if let id = model.studio.selectedTrackID { model.renamingTrackID = id }
+            }
+            Divider()
+            Button("Delete Selected Clips  (Delete)") {
+                if model.studio.selectedClips.count > 1 { model.studio.removeClips(model.studio.selectedClips) }
+                else if let id = model.studio.selectedClipID { try? model.studio.removeClip(id) }
             }
             Button("Duplicate Selected Clip") {
                 if let id = model.studio.selectedClipID { _ = try? model.studio.duplicateClip(id) }
@@ -408,7 +426,7 @@ struct PhaseCommands: Commands {
 struct OpenClaudeButton: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Button("Claude") { openWindow(id: ClaudeSession.windowID) }.keyboardShortcut("k")
+        Button { openWindow(id: ClaudeSession.windowID) } label: { AgentTitle() }.keyboardShortcut("k")
     }
 }
 
@@ -426,7 +444,11 @@ private struct ReopenClaude: ViewModifier {
     @Environment(\.openClaude) private var openClaude
     func body(content: Content) -> some View {
         content.onAppear {
-            if UserDefaults.standard.bool(forKey: ClaudeSession.openKey) { openClaude() }
+            if UserDefaults.standard.bool(forKey: ClaudeSession.openKey) { openClaude() } else {
+                // Without Claude beside it, the studio starts over the whole screen, as it is
+                // after Claude is closed.
+                DispatchQueue.main.async { StudioWindow.fill() }
+            }
         }
     }
 }
