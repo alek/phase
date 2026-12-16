@@ -69,6 +69,7 @@ public enum Presets {
         [
             // Analog
             make("Init Saw", "Lead", .analog) { _ in },
+            Preset(name: "Sampler", category: "Sampler", patch: Studio.samplerPatch()),
             make("Fat Bass", "Bass", .analog) { p in
                 p.analog.osc1 = AnalogOsc(wave: .saw); p.analog.osc2 = AnalogOsc(wave: .square, octave: -1, level: 0.6)
                 p.analog.subLevel = 0.4

@@ -38,6 +38,9 @@ final class Voice {
     let epiano = EPianoGen()
     let bass = BassGen()
     let kit = KitGen()
+    let sampler = SamplerGen()
+    /// A one-shot sample plays to its end whatever the key does (only stopping the song stops it).
+    private var ignoresRelease = false
 
     var filterL = FilterState()
     var filterR = FilterState()
@@ -56,7 +59,7 @@ final class Voice {
     /// Engines that shape their own sound and end by themselves (no amp envelope).
     static func selfEnding(_ e: EngineKind) -> Bool { e == .drums || e == .piano || e == .epiano }
 
-    func trigger(pitch: Int, velocity: Double, tag: Int, order: UInt64, patch: SynthPatch, sr: Double, legato: Bool) {
+    func trigger(pitch: Int, velocity: Double, tag: Int, order: UInt64, patch: SynthPatch, sr: Double, legato: Bool, sample: SampleData? = nil) {
         let wasActive = active && !released
         self.pitch = pitch
         self.velocity = velocity
@@ -68,6 +71,7 @@ final class Voice {
         active = true
         if legato && wasActive { return }
 
+        ignoresRelease = patch.engine == .sampler && patch.sampler.play == .oneshot
         randomValue = rng.next()
         if patch.lfo1.retrigger { lfo1.phase = 0 }
         if patch.lfo2.retrigger { lfo2.phase = 0 }
@@ -92,6 +96,7 @@ final class Voice {
         case .epiano: epiano.start(note: pitch, freq: freq, velocity: velocity, p: patch.epiano, sr: sr)
         case .bass: bass.start(velocity: velocity, p: patch.bass, sr: sr, retrigger: ampEnv.value < 0.001)
         case .external: break // played by the plugin, not voices
+        case .sampler: sampler.start(note: pitch, velocity: velocity, p: patch.sampler, data: sample)
         }
     }
 
@@ -102,9 +107,11 @@ final class Voice {
         targetPitch = Double(pitch)
     }
 
-    func release(engine: EngineKind) {
+    /// `force` ends one-shots too (the song stopping).
+    func release(engine: EngineKind, force: Bool = false) {
         guard active, !released else { return }
         released = true
+        if ignoresRelease && !force { return }
         if engine == .drums { return }
         if engine == .piano { piano.release(); return }
         if engine == .epiano { epiano.release(); return }
@@ -121,6 +128,7 @@ final class Voice {
         ampEnv.reset(); modEnv.reset()
         drum.done = true
         kit.done = true
+        sampler.stop()
         piano.level = 0
         epiano.level = 0
         kit.level = 0
@@ -209,6 +217,12 @@ final class Voice {
         case .epiano: alive = epiano.render(n, p: patch.epiano, sr: sr, bufL, bufR)
         case .bass: bass.render(n, freq: freq, key: curPitch, m: m, p: patch.bass, sr: sr, bufL, bufR)
         case .external: alive = false
+        case .sampler:
+            // Keys mode follows the note from the root key; slices mode only glides and bends.
+            let p = patch.sampler
+            let key = p.mode == .keys ? curPitch - p.rootNote : curPitch - Double(pitch)
+            let semis = sampler.slicePitch + p.pitch + p.fine / 100 + key + m.pitch
+            alive = sampler.render(n, semitones: semis, loop: p.play == .loop && !released, sr: sr, bufL, bufR)
         }
 
         // Filter
@@ -237,5 +251,7 @@ final class Voice {
         if isDrums ? !alive : ampEnv.isIdle {
             active = false
         }
+        // A sample ends when its slice does, whatever the envelope.
+        if patch.engine == .sampler && !alive { active = false }
     }
 }

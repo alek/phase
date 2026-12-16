@@ -239,6 +239,18 @@ public enum SynthCatalog {
         num("bass.sustain", "Sustain", "Contour", 0, 1, engine: .bass)
         num("bass.release", "Release", "Contour", 0.001, 20, unit: "s", log: true, engine: .bass)
 
+        // Sampler (the file and its slices are set with the sampler tool, not here)
+        choice("sampler.mode", "Mode", "Sampler", SamplerMode.self, engine: .sampler,
+               "slices: each key plays one slice, upward from the base note; keys: one slice across the keyboard, at its own pitch on the root note")
+        choice("sampler.play", "Play", "Sampler", SamplerPlay.self, engine: .sampler,
+               "oneshot: the whole slice, however short the note; gate: while the key is held; loop: repeats while held")
+        num("sampler.baseNote", "Base Key", "Sampler", 0, 127, int: true, engine: .sampler, "Slices mode: the key of the first slice (36 = C2)")
+        num("sampler.rootNote", "Root Key", "Sampler", 0, 127, int: true, engine: .sampler, "Keys mode: the key that plays the slice at its own pitch (60 = C4)")
+        num("sampler.slice", "Slice", "Sampler", 0, 127, int: true, engine: .sampler, "Keys mode: which slice plays (from 0)")
+        num("sampler.pitch", "Pitch", "Sampler", -24, 24, unit: "st", int: true, engine: .sampler, "Every slice up or down, in semitones")
+        num("sampler.fine", "Fine", "Sampler", -100, 100, unit: "ct", engine: .sampler)
+        num("sampler.fade", "Fade", "Sampler", 0, 50, unit: "ms", engine: .sampler, "Fade at each slice's ends, so cuts don't click")
+
         // Drums
         choice("drums.kit", "Kit", "Kit", DrumKit.self, engine: .drums,
                "electronic: drum machine; acoustic: modelled kit for breakbeats (heads, snare wires, real cymbals, ride bell 53, tambourine 54, shaker 70)")

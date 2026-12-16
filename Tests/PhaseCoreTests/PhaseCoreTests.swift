@@ -27,8 +27,9 @@ final class DSPTests: XCTestCase {
     }
 
     func testEveryEngineMakesSound() {
-        // Plugin instruments (.external) are covered by NativePluginTests.
-        for engine in EngineKind.allCases where engine != .external {
+        // Plugin instruments (.external) are covered by NativePluginTests, and the sampler (silent
+        // until it has a sample) by SamplerTests.
+        for engine in EngineKind.allCases where engine != .external && engine != .sampler {
             var patch = Presets.all.first { $0.patch.engine == engine }!.patch
             patch.engine = engine
             let pitch = engine == .drums ? 36 : 60
@@ -39,7 +40,7 @@ final class DSPTests: XCTestCase {
     }
 
     func testEveryPresetIsSaneAcrossRange() {
-        for preset in Presets.all {
+        for preset in Presets.all where preset.patch.engine != .sampler {
             // Instruments are checked across their own written range.
             let pitches = preset.range.map { [$0.lowerBound + 3, ($0.lowerBound + $0.upperBound) / 2, $0.upperBound - 3] } ?? [36, 60, 84]
             for pitch in pitches {

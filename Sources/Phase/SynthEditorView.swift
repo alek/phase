@@ -80,6 +80,9 @@ struct SynthPanel: View {
                     if patch.engine == .external {
                         InstrumentPluginPanel(index: index, track: track, color: color)
                     }
+                    if patch.engine == .sampler {
+                        SamplerPanel(index: index, track: track, color: color)
+                    }
                     ForEach(patch.engine == .external ? [] : SynthCatalog.sections(for: patch.engine), id: \.self) { section in
                         let params = SynthCatalog.params.filter { $0.section == section && ($0.engine == nil || $0.engine == patch.engine) }
                         let sectionColor = Theme.sectionColor(section, isEngine: params.first?.engine != nil)

@@ -14,6 +14,8 @@ public enum EngineKind: String, Codable, CaseIterable, Sendable {
     case bass
     /// A native instrument plugin (`SynthPatch.external`); the shared voice section doesn't apply.
     case external
+    /// Plays slices of an audio file: one per key, or one across the keyboard, pitched.
+    case sampler
 
     public var label: String {
         switch self {
@@ -29,6 +31,7 @@ public enum EngineKind: String, Codable, CaseIterable, Sendable {
         case .epiano: return "E-Piano"
         case .bass: return "Bass"
         case .external: return "Plugin"
+        case .sampler: return "Sampler"
         }
     }
 
@@ -46,6 +49,7 @@ public enum EngineKind: String, Codable, CaseIterable, Sendable {
         case .epiano: return "Physically modelled electric piano: a neoprene hammer strikes a tine and its tone bar (or a Wurlitzer reed); the electromagnetic pickup's nonlinearity gives the bell, bark and growl that rise with velocity; dampers, sustain pedal, suitcase preamp and stereo tremolo."
         case .bass: return "Monophonic analog bass in the Moog Taurus style: two drifting VCOs (saw, square, pulse, triangle) with beat detune, a sine sub, Reese-style unison, a driven nonlinear 4-pole ladder with its own contour, and bass boost."
         case .external: return "A native instrument plugin (.phaseplugin, see list_plugins). Pick it with plugin; its params are set as plugin.<id>."
+        case .sampler: return "Sampler: an audio file cut into slices (at its transients, into equal parts or by beats). In slices mode each key plays one slice, upward from the base note; in keys mode one slice plays across the keyboard, at its own pitch on the root note. Each slice has its own pitch, gain and direction; one-shot, gate or loop playback; the shared filter, envelopes and modulation apply."
         }
     }
 }
@@ -503,6 +507,97 @@ public struct BassParams: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Sampler
+
+public enum SamplerMode: String, Codable, CaseIterable, Sendable {
+    /// One slice per key, upward from the base note (a chopped break on the pads).
+    case slices
+    /// One slice across the keyboard, pitched by the note: its own pitch on the root note.
+    case keys
+}
+
+public enum SamplerPlay: String, Codable, CaseIterable, Sendable {
+    /// The whole slice plays, however short the note.
+    case oneshot
+    /// The slice plays while the key is held (then the amp release).
+    case gate
+    /// The slice repeats while the key is held.
+    case loop
+}
+
+/// A stretch of the sample, in seconds from the file's start.
+public struct SampleSlice: Codable, Equatable, Sendable {
+    public var start: Double
+    public var end: Double
+    /// Semitones up (or down) from how it was recorded.
+    public var pitch: Double = 0
+    public var gainDb: Double = 0
+    public var reverse: Bool = false
+
+    public init(start: Double, end: Double, pitch: Double = 0, gainDb: Double = 0, reverse: Bool = false) {
+        self.start = start; self.end = end; self.pitch = pitch; self.gainDb = gainDb; self.reverse = reverse
+    }
+
+    public var length: Double { end - start }
+
+    enum CodingKeys: String, CodingKey { case start, end, pitch, gainDb, reverse }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        start = try c.decode(Double.self, forKey: .start)
+        end = try c.decode(Double.self, forKey: .end)
+        pitch = try c.decodeIfPresent(Double.self, forKey: .pitch) ?? 0
+        gainDb = try c.decodeIfPresent(Double.self, forKey: .gainDb) ?? 0
+        reverse = try c.decodeIfPresent(Bool.self, forKey: .reverse) ?? false
+    }
+}
+
+public struct SamplerParams: Codable, Equatable, Sendable {
+    /// The audio file (a path), nil until one is loaded.
+    public var file: String?
+    /// The slices in order; empty plays the whole file as one.
+    public var slices: [SampleSlice] = []
+    public var mode: SamplerMode = .slices
+    public var play: SamplerPlay = .oneshot
+    /// Slices mode: the key of the first slice (C2).
+    public var baseNote: Double = 36
+    /// Keys mode: the key that plays the slice at its own pitch (C4).
+    public var rootNote: Double = 60
+    /// Keys mode: which slice plays.
+    public var slice: Double = 0
+    /// Every slice up or down, in semitones and cents.
+    public var pitch: Double = 0
+    public var fine: Double = 0
+    /// Fade in and out of each slice, in milliseconds, so cuts don't click.
+    public var fade: Double = 3
+    public init() {}
+
+    /// The slices to play: the whole file when none are set.
+    public func effectiveSlices(seconds: Double) -> [SampleSlice] {
+        slices.isEmpty ? [SampleSlice(start: 0, end: seconds)] : slices
+    }
+
+    /// The slice a key plays, if any.
+    public func sliceIndex(for note: Int, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        if mode == .keys { return max(0, min(count - 1, Int(slice.rounded()))) }
+        let i = note - Int(baseNote.rounded())
+        return i >= 0 && i < count ? i : nil
+    }
+
+    enum CodingKeys: String, CodingKey { case file, slices, mode, play, baseNote, rootNote, slice, pitch, fine, fade }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = SamplerParams()
+        func get<T: Decodable>(_ k: CodingKeys, _ v: T) throws -> T { try c.decodeIfPresent(T.self, forKey: k) ?? v }
+        file = try c.decodeIfPresent(String.self, forKey: .file)
+        slices = try get(.slices, d.slices); mode = try get(.mode, d.mode); play = try get(.play, d.play)
+        baseNote = try get(.baseNote, d.baseNote); rootNote = try get(.rootNote, d.rootNote); slice = try get(.slice, d.slice)
+        pitch = try get(.pitch, d.pitch); fine = try get(.fine, d.fine); fade = try get(.fade, d.fade)
+    }
+}
+
 public enum FilterType: String, Codable, CaseIterable, Sendable { case off, lowpass12, lowpass24, ladder, highpass12, bandpass, notch }
 
 public struct FilterParams: Codable, Equatable, Sendable {
@@ -578,6 +673,7 @@ public struct SynthPatch: Codable, Equatable, Sendable {
     public var piano = PianoParams()
     public var epiano = EPianoParams()
     public var bass = BassParams()
+    public var sampler = SamplerParams()
     public var filter = FilterParams()
     public var ampEnv = EnvelopeParams(attack: 0.005, decay: 0.3, sustain: 0.8, release: 0.3)
     public var modEnv = EnvelopeParams(attack: 0.005, decay: 0.4, sustain: 0, release: 0.4)
@@ -591,7 +687,7 @@ public struct SynthPatch: Codable, Equatable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case engine, analog, wavetable, fm, additive, pluck, modal, drums, poly, piano, epiano, bass, filter, ampEnv, modEnv, lfo1, lfo2, mod, voice, external
+        case engine, analog, wavetable, fm, additive, pluck, modal, drums, poly, piano, epiano, bass, sampler, filter, ampEnv, modEnv, lfo1, lfo2, mod, voice, external
     }
 
     // Projects saved before an engine existed don't have its section.
@@ -611,6 +707,7 @@ public struct SynthPatch: Codable, Equatable, Sendable {
         piano = try get(.piano, d.piano)
         epiano = try get(.epiano, d.epiano)
         bass = try get(.bass, d.bass)
+        sampler = try get(.sampler, d.sampler)
         filter = try get(.filter, d.filter)
         ampEnv = try get(.ampEnv, d.ampEnv)
         modEnv = try get(.modEnv, d.modEnv)

@@ -8,6 +8,8 @@ final class TrackProcessor {
     var patch: SynthPatch
     var events: [CompiledEvent] = []
     var audioClips: [CompiledAudioClip] = []
+    /// The sampler's audio file, when the patch's engine is `.sampler`.
+    var sample: SampleData?
     var cursor = 0
     var pendingOffs: [(end: Double, tag: Int)] = []
     var voices: [Voice] = (0..<TrackProcessor.maxVoices).map { _ in Voice() }
@@ -75,6 +77,7 @@ final class TrackProcessor {
         if patch.engine == .piano { pianoResonance.prepare(model: patch.piano.model, sr: ctx.sampleRate) }
         events = t.events
         audioClips = t.audioClips
+        sample = t.sample
         seek(beat)
         targetGain = t.gain
         pan = t.pan
@@ -169,7 +172,7 @@ final class TrackProcessor {
             if legato {
                 v.glide(to: pitch, tag: tag)
             } else {
-                v.trigger(pitch: pitch, velocity: velocity, tag: tag, order: order, patch: patch, sr: sr, legato: false)
+                v.trigger(pitch: pitch, velocity: velocity, tag: tag, order: order, patch: patch, sr: sr, legato: false, sample: sample)
             }
             return tag
         }
@@ -195,7 +198,7 @@ final class TrackProcessor {
             }
             chosen = best
         }
-        chosen?.trigger(pitch: pitch, velocity: velocity, tag: tag, order: order, patch: patch, sr: sr, legato: false)
+        chosen?.trigger(pitch: pitch, velocity: velocity, tag: tag, order: order, patch: patch, sr: sr, legato: false, sample: sample)
         return tag
     }
 
@@ -290,7 +293,7 @@ final class TrackProcessor {
         flushMIDI(panic: true)
         pendingOffs.removeAll(keepingCapacity: true)
         monoStack.removeAll(keepingCapacity: true)
-        for v in voices { v.release(engine: patch.engine) }
+        for v in voices { v.release(engine: patch.engine, force: true) }
         pluginHeld.removeAll(keepingCapacity: true)
         instrument?.allNotesOff()
     }

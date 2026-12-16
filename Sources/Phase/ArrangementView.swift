@@ -1028,6 +1028,12 @@ struct ClipView: View {
             .help(left ? "Drag to trim the start (snaps to beats; ⌘ for sixteenths). Trims every selected clip." : "Drag to trim or extend the end (snaps to beats; ⌘ for sixteenths). Trims every selected clip.")
     }
 
+    /// Makes a sampler track from this audio clip and shows its sample in the Synth tab.
+    private func slice(_ method: SliceMethod) {
+        guard (try? studio.sliceToSampler(clip: clip.id, by: method)) != nil else { return }
+        model.editorTab = .synth
+    }
+
     /// While another selected clip's edge is dragged: this clip trimmed to match.
     private var followerTrim: Clip? {
         guard let t = group.trim, t.leader != clip.id, studio.isClipSelected(clip.id), studio.selectedClips.contains(t.leader) else { return nil }
@@ -1123,6 +1129,17 @@ struct ClipView: View {
             Button("Split at Playhead") { _ = try? studio.splitClip(clip.id, at: studio.live.beat) }
                 .disabled(!(studio.live.beat > clip.start && studio.live.beat < clip.end))
             if clip.audio != nil {
+                Menu("Slice to Sampler") {
+                    // A sampler track below, cut at the clip's hits, playing them back as notes.
+                    Button("At Transients") { slice(.transients(sensitivity: 0.5)) }
+                    Button("At More Transients") { slice(.transients(sensitivity: 0.8)) }
+                    Button("Every 1/16") { slice(.beats(0.25)) }
+                    Button("Every 1/8") { slice(.beats(0.5)) }
+                    Button("Every Beat") { slice(.beats(1)) }
+                    Button("Every Bar") { slice(.beats(Double(studio.project.beatsPerBar))) }
+                    Button("8 Equal Parts") { slice(.equal(count: 8)) }
+                    Button("16 Equal Parts") { slice(.equal(count: 16)) }
+                }
                 Menu("Audio") {
                     Button("Edit Audio…") { studio.selectedClipID = clip.id; studio.selectedTrackID = track.id; model.editorTab = .notes }
                     Divider()

@@ -787,6 +787,81 @@ public final class MCPTools {
             return ["track": s.project.tracks[i].id, "engine": patch.engine.rawValue, "applied": applied] as JSONDict
         }
 
+        // ---- Sampler
+        tool("sampler", """
+            The sampler: load an audio file into an instrument track (it becomes a sampler) and cut it into slices, edit the slices, \
+            or turn an audio clip into a sampler track (slice_clip) with a clip playing the slices where they were. \
+            In slices mode key baseNote (36 = C2) plays slice 0, the next key slice 1, and so on; in keys mode one slice (sampler.slice) \
+            plays across the keyboard at its own pitch on sampler.rootNote. Mode, play (oneshot/gate/loop), pitch, fine and the rest are \
+            set_synth params (sampler.*); the shared filter, envelopes and modulation apply too.
+            Actions: load (track, path, slice_by), slice (track, slice_by), set_slice (track, slice, pitch/gain_db/reverse/start/end), \
+            split (track, at), join (track, slice), slice_clip (clip, slice_by), get (track).
+            slice_by: transients (amount = sensitivity 0–1, default 0.5), equal (amount = count), beats (amount = beats per slice) or whole.
+            """,
+             O(["action": E(["load", "slice", "set_slice", "split", "join", "slice_clip", "get"], "What to do"), "track": trackRef,
+                "path": S("Audio file to load (~ allowed)"), "clip": S("slice_clip: the audio clip"),
+                "slice_by": E(["transients", "equal", "beats", "whole"], "How to cut"), "amount": N("Sensitivity, count or beats, by slice_by"),
+                "slice": I("Slice index (from 0)"), "pitch": N("Slice pitch in semitones"), "gain_db": N("Slice gain in dB"),
+                "reverse": B("Play the slice backwards"), "start": N("Slice start, seconds into the file"), "end": N("Slice end, seconds into the file"),
+                "at": N("split: seconds into the file")], ["action"])) { a in
+            let method = try a.str("slice_by").map { try SliceMethod.parse($0, amount: a.num("amount")) } ?? .transients(sensitivity: a.num("amount") ?? 0.5)
+            @MainActor func describe(_ i: Int) -> JSONDict {
+                let t = s.project.tracks[i]
+                let sp = t.patch.sampler
+                let base = Int(sp.baseNote)
+                let slices: [JSONDict] = s.samplerSlices(i).enumerated().map { k, sl in
+                    var d: JSONDict = ["slice": k, "start": r4(sl.start), "end": r4(sl.end)]
+                    if sp.mode == .slices { d["key"] = MusicTheory.noteName(base + k) }
+                    if sl.pitch != 0 { d["pitch"] = sl.pitch }
+                    if sl.gainDb != 0 { d["gain_db"] = r4(sl.gainDb) }
+                    if sl.reverse { d["reverse"] = true }
+                    return d
+                }
+                return ["track": t.id, "file": sp.file ?? NSNull(), "mode": sp.mode.rawValue, "play": sp.play.rawValue, "slices": slices] as JSONDict
+            }
+            switch a.str("action") {
+            case "slice_clip":
+                guard let clip = a.str("clip") else { throw StudioError("slice_clip needs clip.") }
+                let made = try s.sliceToSampler(clip: clip, by: method)
+                guard let i = s.project.trackIndex(id: made.track) else { throw StudioError("The sampler track went missing.") }
+                var d = describe(i)
+                d["clip"] = made.clip
+                return d
+            case "load":
+                let i = try s.trackIndex(a["track"])
+                guard let path = a.str("path") else { throw StudioError("load needs path.") }
+                try s.loadSample(i, path: path, by: method)
+                return describe(i)
+            case "slice":
+                let i = try s.trackIndex(a["track"])
+                try s.sliceSample(i, by: method)
+                return describe(i)
+            case "set_slice":
+                let i = try s.trackIndex(a["track"])
+                guard let k = a.int("slice") else { throw StudioError("set_slice needs slice.") }
+                try s.updateSlice(i, slice: k) { sl in
+                    if let v = a.num("pitch") { sl.pitch = v }
+                    if let v = a.num("gain_db") { sl.gainDb = v }
+                    if let v = a.bool("reverse") { sl.reverse = v }
+                }
+                if let v = a.num("start") { try s.moveCut(i, k, to: v) }
+                if let v = a.num("end") { try s.moveCut(i, k + 1, to: v) }
+                return describe(i)
+            case "split":
+                let i = try s.trackIndex(a["track"])
+                guard let t = a.num("at") else { throw StudioError("split needs at (seconds).") }
+                try s.splitSlice(i, at: t)
+                return describe(i)
+            case "join":
+                let i = try s.trackIndex(a["track"])
+                guard let k = a.int("slice") else { throw StudioError("join needs slice.") }
+                try s.joinSlice(i, k)
+                return describe(i)
+            default:
+                return describe(try s.trackIndex(a["track"]))
+            }
+        }
+
         // ---- Effects
         tool("add_effect", "Insert an effect on a track or the master bus. Kinds: \(EffectKind.allCases.map(\.rawValue).joined(separator: ", ")). See describe_synth for each kind's params. For a native Phase plugin, kind \"native\" and plugin (from list_plugins); its params are its own param ids.",
              O(["target": targetRef, "kind": E(EffectKind.allCases.map(\.rawValue), "Effect type"),

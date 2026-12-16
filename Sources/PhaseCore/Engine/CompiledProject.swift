@@ -34,6 +34,8 @@ struct CompiledTrack {
     var pan: Double
     var events: [CompiledEvent]
     var audioClips: [CompiledAudioClip]
+    /// The sampler's file, loaded here (off the audio thread).
+    var sample: SampleData?
     var audible: Bool
     var midi: MIDITarget?
     var playInternal: Bool
@@ -104,6 +106,7 @@ public struct CompiledProject {
             }
             return CompiledTrack(id: t.id, patch: t.patch, effects: t.effects,
                                  gain: audible ? dbToGain(t.volumeDb) : 0, pan: t.pan, events: events, audioClips: audioClips,
+                                 sample: t.patch.engine == .sampler ? t.patch.sampler.file.flatMap { AudioPool.data($0) } : nil,
                                  audible: audible, midi: target, playInternal: target == nil || (t.midiOut?.playInternal ?? true),
                                  bus: t.output.flatMap { id in busList.firstIndex { $0.id == id } })
         }
