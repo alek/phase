@@ -2,6 +2,8 @@
 
 *This is a fully AI-generated codebase intended to serve as a free, community-driven system for music composition. The emphasis is on musical possibilities over technical authorship.*
 
+[Download Latest Build](https://phase.bleep.live/)
+
 ---
 
 Phase: A native macOS synthesizer studio you can compose in by hand or hand over entirely to an AI agent over MCP.
