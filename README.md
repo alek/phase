@@ -2,7 +2,9 @@
 
 *This is a fully AI-generated codebase intended to serve as a free, community-driven system for music composition. The emphasis is on musical possibilities over technical authorship.*
 
-A native macOS synthesizer studio you can compose in by hand or hand over entirely to an AI agent over MCP.
+---
+
+Phase: A native macOS synthesizer studio you can compose in by hand or hand over entirely to an AI agent over MCP.
 
 - **Eleven synthesis engines** sharing one voice architecture: Analog (PolyBLEP oscillators, sub, noise, 7-voice unison), Wavetable (six morphing band-limited tables), 4-operator FM (8 algorithms, per-operator envelopes, feedback), Additive (16 partials, tilt, even/odd, stretch), Pluck (Karplus-Strong), Modal (struck bar/bell/glass/membrane/string/tube resonators), a synthesized GM drum kit, plus:
   - **Poly**, an analog poly in the style of the Alesis Andromeda A6: two oscillators per voice with saw, triangle, pulse and sine mixed at once, a sub and PWM LFO on each, hard/soft sync, linear FM, ring mod, white/pink noise, 8-stack unison and analog drift, into a 2-pole multimode and a 4-pole lowpass filter (series, parallel or split), with two 7-stage envelopes.
