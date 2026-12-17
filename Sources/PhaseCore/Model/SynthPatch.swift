@@ -197,6 +197,8 @@ public enum DrumKit: String, Codable, CaseIterable, Sendable {
     case electronic
     /// Modelled acoustic kit: the sound of breakbeats (heads, shells, snare wires, real cymbals).
     case acoustic
+    /// Modelled Roland TR-808, voice by voice after the circuit.
+    case tr808
 }
 
 public struct DrumParams: Codable, Equatable, Sendable {
@@ -533,14 +535,16 @@ public struct SampleSlice: Codable, Equatable, Sendable {
     public var pitch: Double = 0
     public var gainDb: Double = 0
     public var reverse: Bool = false
+    /// What the slice says (a spoken word), saved with it and matched when composing with words.
+    public var label: String?
 
-    public init(start: Double, end: Double, pitch: Double = 0, gainDb: Double = 0, reverse: Bool = false) {
-        self.start = start; self.end = end; self.pitch = pitch; self.gainDb = gainDb; self.reverse = reverse
+    public init(start: Double, end: Double, pitch: Double = 0, gainDb: Double = 0, reverse: Bool = false, label: String? = nil) {
+        self.start = start; self.end = end; self.pitch = pitch; self.gainDb = gainDb; self.reverse = reverse; self.label = label
     }
 
     public var length: Double { end - start }
 
-    enum CodingKeys: String, CodingKey { case start, end, pitch, gainDb, reverse }
+    enum CodingKeys: String, CodingKey { case start, end, pitch, gainDb, reverse, label }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -549,6 +553,7 @@ public struct SampleSlice: Codable, Equatable, Sendable {
         pitch = try c.decodeIfPresent(Double.self, forKey: .pitch) ?? 0
         gainDb = try c.decodeIfPresent(Double.self, forKey: .gainDb) ?? 0
         reverse = try c.decodeIfPresent(Bool.self, forKey: .reverse) ?? false
+        label = try c.decodeIfPresent(String.self, forKey: .label)
     }
 }
 
@@ -583,6 +588,13 @@ public struct SamplerParams: Codable, Equatable, Sendable {
         if mode == .keys { return max(0, min(count - 1, Int(slice.rounded()))) }
         let i = note - Int(baseNote.rounded())
         return i >= 0 && i < count ? i : nil
+    }
+
+    /// The word on the slice a key plays in slices mode (for labelling keys and notes).
+    public func label(forKey note: Int) -> String? {
+        guard mode == .slices else { return nil }
+        let i = note - Int(baseNote.rounded())
+        return slices.indices.contains(i) ? slices[i].label : nil
     }
 
     enum CodingKeys: String, CodingKey { case file, slices, mode, play, baseNote, rootNote, slice, pitch, fine, fade }

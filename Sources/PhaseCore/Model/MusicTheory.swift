@@ -123,11 +123,13 @@ public enum MusicTheory {
         "snare2": 40, "tom_low": 41, "lt": 41, "hat": 42, "hh": 42, "closed_hat": 42, "chh": 42, "ch": 42, "hihat": 42,
         "tom_low2": 43, "pedal_hat": 44, "tom_mid": 45, "mt": 45, "open_hat": 46, "ohh": 46, "oh": 46, "tom_mid2": 47,
         "tom_hi": 48, "tom_high": 48, "ht": 48, "crash": 49, "cy": 49, "tom_hi2": 50, "ride": 51, "rd": 51, "cowbell": 56, "cb": 56,
+        "conga_hi": 62, "hc": 62, "conga_mid": 63, "mc": 63, "conga_low": 64, "lc": 64, "maracas": 70, "ma": 70, "claves": 75, "cl": 75,
     ]
 
     public static let drumDisplayNames: [Int: String] = [
         35: "Kick 2", 36: "Kick", 37: "Rim", 38: "Snare", 39: "Clap", 40: "Snare 2", 41: "Tom Lo", 42: "Hat",
         43: "Tom Lo 2", 44: "Pedal Hat", 45: "Tom Mid", 46: "Open Hat", 47: "Tom Mid 2", 48: "Tom Hi", 49: "Crash",
         50: "Tom Hi 2", 51: "Ride", 52: "China", 53: "Ride Bell", 55: "Splash", 56: "Cowbell", 57: "Crash 2", 59: "Ride 2",
+        62: "Conga Hi", 63: "Conga Mid", 64: "Conga Lo", 70: "Maracas", 75: "Claves",
     ]
 }

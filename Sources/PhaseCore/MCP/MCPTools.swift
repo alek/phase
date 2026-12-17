@@ -62,7 +62,8 @@ public final class MCPTools {
     play it with velocity, the bark comes with harder notes), for a fat Moog Taurus-style bass use engine bass (presets Taurus Bass, Taurus Pedal, \
     Rolling Sub, Reese Bass, Deep Sub, Moog Pluck Bass; voice.mode mono/legato), for breakbeats use drums with drums.kit acoustic \
     (presets Break Kit, Amen Kit, Think Kit, Jazz Kit: ghost snares at low velocity, ride 51, ride bell 53, tambourine 54, shaker 70; \
-    drums.pitch, drums.crunch for the sampled-break sound). Lush spaces: the hall effect (long modulated reverb) and ensemble (string-machine chorus). \
+    drums.pitch, drums.crunch for the sampled-break sound), for 808s use drums.kit tr808 (presets 808 Kit, 808 Boom, 808 Electro: \
+    accents by velocity, congas 62-64, maracas 70, claves 75). Lush spaces: the hall effect (long modulated reverb) and ensemble (string-machine chorus). \
     get_chords reads the song's chords as a lead sheet would show them. \
     new_project with template 'Atmospheric Drum & Bass' starts an LTJ Bukem-style sketch to build on. \
     insert effects, and clips placed on a beat timeline. Clips hold notes. All times are in BEATS (quarter notes in 4/4); \
@@ -796,14 +797,22 @@ public final class MCPTools {
             set_synth params (sampler.*); the shared filter, envelopes and modulation apply too.
             Actions: load (track, path, slice_by), slice (track, slice_by), set_slice (track, slice, pitch/gain_db/reverse/start/end), \
             split (track, at), join (track, slice), slice_clip (clip, slice_by), get (track).
+            Words: speak (text, voice, rate, speech_pitch; track optional, else a new track) says text with a system voice into a sampler, \
+            a slice per word labelled with it; transcribe (track, language) cuts the loaded sample at the words it hears and labels them; \
+            set_slice label names a slice by hand; say (track, text, beat, step) writes a clip speaking text with the labelled slices \
+            (punctuation rests; step = beats per word, else each word's own length); voices lists the system voices. \
+            Labels are saved with the project.
             slice_by: transients (amount = sensitivity 0–1, default 0.5), equal (amount = count), beats (amount = beats per slice) or whole.
             """,
-             O(["action": E(["load", "slice", "set_slice", "split", "join", "slice_clip", "get"], "What to do"), "track": trackRef,
+             O(["action": E(["load", "slice", "set_slice", "split", "join", "slice_clip", "get", "speak", "transcribe", "say", "voices"], "What to do"), "track": trackRef,
                 "path": S("Audio file to load (~ allowed)"), "clip": S("slice_clip: the audio clip"),
                 "slice_by": E(["transients", "equal", "beats", "whole"], "How to cut"), "amount": N("Sensitivity, count or beats, by slice_by"),
                 "slice": I("Slice index (from 0)"), "pitch": N("Slice pitch in semitones"), "gain_db": N("Slice gain in dB"),
                 "reverse": B("Play the slice backwards"), "start": N("Slice start, seconds into the file"), "end": N("Slice end, seconds into the file"),
-                "at": N("split: seconds into the file")], ["action"])) { a in
+                "at": N("split: seconds into the file"), "text": S("speak/say: the words"), "voice": S("speak: voice name or identifier"),
+                "rate": N("speak: speed, 1 = the voice's own"), "speech_pitch": N("speak: voice pitch multiplier, 0.5–2"),
+                "language": S("transcribe: language, e.g. en-US"), "label": S("set_slice: the slice's word"),
+                "beat": N("say: where the clip starts (after the last clip if omitted)"), "step": N("say: beats per word")], ["action"])) { a in
             let method = try a.str("slice_by").map { try SliceMethod.parse($0, amount: a.num("amount")) } ?? .transients(sensitivity: a.num("amount") ?? 0.5)
             @MainActor func describe(_ i: Int) -> JSONDict {
                 let t = s.project.tracks[i]
@@ -815,11 +824,30 @@ public final class MCPTools {
                     if sl.pitch != 0 { d["pitch"] = sl.pitch }
                     if sl.gainDb != 0 { d["gain_db"] = r4(sl.gainDb) }
                     if sl.reverse { d["reverse"] = true }
+                    if let l = sl.label { d["label"] = l }
                     return d
                 }
                 return ["track": t.id, "file": sp.file ?? NSNull(), "mode": sp.mode.rawValue, "play": sp.play.rawValue, "slices": slices] as JSONDict
             }
             switch a.str("action") {
+            case "voices":
+                return ["voices": SampleSpeech.voices.map { ["name": $0.name, "id": $0.id, "language": $0.language] }]
+            case "speak":
+                guard let text = a.str("text") else { throw StudioError("speak needs text.") }
+                let index = try a["track"].map { _ in try s.trackIndex(a["track"]) }
+                let i = try await s.speakToSampler(index, text: text, voice: a.str("voice"), rate: a.num("rate") ?? 1, pitch: a.num("speech_pitch") ?? 1)
+                return describe(i)
+            case "transcribe":
+                let i = try s.trackIndex(a["track"])
+                try await s.transcribeSample(i, language: a.str("language"))
+                return describe(i)
+            case "say":
+                let i = try s.trackIndex(a["track"])
+                guard let text = a.str("text") else { throw StudioError("say needs text.") }
+                let made = try s.sayPhrase(i, text: text, at: a.num("beat"), step: a.num("step"))
+                var d: JSONDict = ["clip": made.clip, "track": s.project.tracks[i].id]
+                if !made.missing.isEmpty { d["missing"] = made.missing }
+                return d
             case "slice_clip":
                 guard let clip = a.str("clip") else { throw StudioError("slice_clip needs clip.") }
                 let made = try s.sliceToSampler(clip: clip, by: method)
@@ -843,6 +871,7 @@ public final class MCPTools {
                     if let v = a.num("pitch") { sl.pitch = v }
                     if let v = a.num("gain_db") { sl.gainDb = v }
                     if let v = a.bool("reverse") { sl.reverse = v }
+                    if let v = a.str("label") { sl.label = v.isEmpty ? nil : v }
                 }
                 if let v = a.num("start") { try s.moveCut(i, k, to: v) }
                 if let v = a.num("end") { try s.moveCut(i, k + 1, to: v) }

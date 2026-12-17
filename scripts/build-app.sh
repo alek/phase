@@ -91,6 +91,7 @@ build_app() {
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSMicrophoneUsageDescription</key><string>Phase records your audio interface's inputs in Record mode.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Phase listens to samples to label their slices with the words they say.</string>
 </dict>
 </plist>
 PLIST

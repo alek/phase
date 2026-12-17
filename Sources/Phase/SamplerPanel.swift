@@ -12,6 +12,11 @@ struct SamplerPanel: View {
     let color: Color
     /// The slice picked in slices mode (keys mode picks with the patch's own slice).
     @State private var picked = 0
+    @State private var speaking = false
+    @State private var busy: String?
+    @State private var phrase = ""
+    @State private var phraseStep = 0.0
+    @State private var phraseNote: String?
 
     private var params: SamplerParams { track.patch.sampler }
     private var data: SampleData? { params.file.flatMap { AudioPool.data($0) } }
@@ -31,6 +36,7 @@ struct SamplerPanel: View {
                                    join: { cut in try? studio.joinSlice(index, cut); pick(max(0, cut - 1), play: false) })
                         .frame(width: 640, height: 150)
                     if slices.indices.contains(selected) { sliceControls(slices[selected], at: selected, count: slices.count) }
+                    if slices.contains(where: { $0.label != nil }) { phraseRow(slices) }
                     Text("Click a slice to hear it · double-click to cut there · drag a cut to move it · right-click a cut to remove it")
                         .font(Theme.label(11)).foregroundStyle(Theme.ink3)
                 } else {
@@ -54,6 +60,21 @@ struct SamplerPanel: View {
                     .font(Theme.value(11)).foregroundStyle(Theme.ink3)
             }
             Spacer(minLength: 8)
+            if let busy {
+                ProgressView().controlSize(.small)
+                Text(busy).font(Theme.label(11)).foregroundStyle(Theme.ink3)
+            }
+            capsule("Speak…") { speaking = true }
+                .popover(isPresented: $speaking, arrowEdge: .bottom) {
+                    SpeakPopover { text, voice, rate in
+                        speaking = false
+                        run("Speaking…") { try await studio.speakToSampler(index, text: text, voice: voice, rate: rate) }
+                    }
+                }
+                .help("Say words with a system voice into the sampler, a slice per word")
+            capsule("Transcribe") { run("Listening…") { try await studio.transcribeSample(index) } }
+                .disabled(data == nil || busy != nil)
+                .help("Cut the sample at the words it says, and label each slice with its word")
             capsule("Choose File…") { chooseFile() }
             clipMenu
             sliceMenu.disabled(data == nil)
@@ -128,6 +149,11 @@ struct SamplerPanel: View {
                 Text(params.mode == .slices ? "key \(MusicTheory.noteName(Int(params.baseNote) + i))" : "every key, \(MusicTheory.noteName(Int(params.rootNote))) as recorded")
                     .font(Theme.label(11)).foregroundStyle(Theme.ink2)
                 Text(String(format: "%.3f – %.3f s", s.start, s.end)).font(Theme.value(11)).foregroundStyle(Theme.ink3)
+                TextField("word", text: Binding(get: { s.label ?? "" }, set: { v in
+                    try? studio.updateSlice(index, slice: i, coalesce: "slice-label-\(track.id)-\(i)") { $0.label = v.isEmpty ? nil : v }
+                }))
+                .textFieldStyle(.roundedBorder).font(Theme.label(11)).frame(width: 130)
+                .help("What this slice says: compose with it by typing a phrase below")
             }
             .frame(width: 150, alignment: .leading)
             Knob(label: "Pitch", value: s.pitch, mapping: ValueMapping(min: -24, max: 24, log: false), unit: "st", integer: true,
@@ -152,6 +178,56 @@ struct SamplerPanel: View {
             if i > 0 { capsule("Join with previous") { try? studio.joinSlice(index, i); pick(i - 1, play: false) } }
         }
         .frame(width: 640)
+    }
+
+    /// Type a phrase in the slices' words and get a clip that says it.
+    private func phraseRow(_ slices: [SampleSlice]) -> some View {
+        let words = Array(Set(slices.compactMap(\.label))).sorted { $0.lowercased() < $1.lowercased() }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: "text.bubble").font(.system(size: 12)).foregroundStyle(Theme.ink2)
+                TextField("Type a phrase in these words…", text: $phrase, onCommit: writePhrase)
+                    .textFieldStyle(.roundedBorder).font(Theme.label(12))
+                Picker("", selection: $phraseStep) {
+                    Text("Natural").tag(0.0)
+                    Text("1/16").tag(0.25)
+                    Text("1/8").tag(0.5)
+                    Text("1/4").tag(1.0)
+                }
+                .labelsHidden().frame(width: 90)
+                .help("Each word's own length (to the next 1/16), or one word per step")
+                capsule("Write Clip") { writePhrase() }.disabled(phrase.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            Text(phraseNote ?? "Words: " + words.joined(separator: ", ") + " · punctuation rests")
+                .font(Theme.label(11)).foregroundStyle(Theme.ink3).lineLimit(2)
+        }
+        .frame(width: 640)
+    }
+
+    private func writePhrase() {
+        do {
+            let made = try studio.sayPhrase(index, text: phrase, step: phraseStep > 0 ? phraseStep : nil)
+            phraseNote = made.missing.isEmpty ? "Wrote a clip after the track's last one." : "Wrote a clip; no slice says " + made.missing.joined(separator: ", ") + " (rested)."
+        } catch {
+            phraseNote = error.localizedDescription
+        }
+    }
+
+    /// Runs a slow job (speech) with a note in the header, and says if it fails.
+    private func run(_ note: String, _ job: @escaping @MainActor () async throws -> Void) {
+        busy = note
+        Task { @MainActor in
+            defer { busy = nil }
+            do {
+                try await job()
+                picked = 0
+            } catch {
+                let a = NSAlert()
+                a.messageText = "Couldn't do that"
+                a.informativeText = error.localizedDescription
+                a.runModal()
+            }
+        }
     }
 
     private func slice(_ method: SliceMethod) {
@@ -246,9 +322,12 @@ private struct SampleWaveform: View {
                     for (i, s) in slices.enumerated() {
                         let left = x(s.start), width = x(s.end) - left
                         guard width > 22 else { continue }
-                        let label = [String(i + 1), keyName(i)].compactMap { $0 }.joined(separator: " · ")
-                        ctx.draw(Text(label).font(Theme.label(10)).foregroundColor(i == selected ? Theme.ink : Theme.ink2),
-                                 at: CGPoint(x: left + 5, y: 5), anchor: .topLeading)
+                        // A word stands in for the slice's number; each label stays inside its slice.
+                        let label = [s.label.map { "“\($0)”" } ?? String(i + 1), keyName(i)].compactMap { $0 }.joined(separator: " · ")
+                        var c = ctx
+                        c.clip(to: Path(CGRect(x: left, y: 0, width: width - 3, height: 22)))
+                        c.draw(Text(label).font(Theme.label(10)).foregroundColor(i == selected ? Theme.ink : Theme.ink2),
+                               at: CGPoint(x: left + 5, y: 5), anchor: .topLeading)
                         if s.reverse || s.pitch != 0 {
                             let tag = (s.reverse ? "◀︎ " : "") + (s.pitch != 0 ? String(format: "%+.0f st", s.pitch) : "")
                             ctx.draw(Text(tag).font(Theme.value(10)).foregroundColor(color), at: CGPoint(x: left + 5, y: size.height - 5), anchor: .bottomLeading)
@@ -304,5 +383,53 @@ private struct CutHandle: View {
                 end()
             })
         .help("Drag to move this cut; right-click to remove it")
+    }
+}
+
+
+/// Text to speak, a voice and a speed.
+private struct SpeakPopover: View {
+    let speak: (String, String?, Double) -> Void
+    @State private var text = ""
+    @State private var voice = ""
+    @State private var rate = 1.0
+    private let voices = SampleSpeech.voices
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Speak into the sampler").font(Theme.title(13)).foregroundStyle(Theme.ink)
+            TextField("Words to say, e.g. one two three four", text: $text, onCommit: go)
+                .textFieldStyle(.roundedBorder).frame(width: 320)
+            HStack {
+                Picker("Voice", selection: $voice) {
+                    Text("System voice").tag("")
+                    ForEach(Dictionary(grouping: voices, by: \.language).keys.sorted(), id: \.self) { lang in
+                        Section(lang) {
+                            ForEach(voices.filter { $0.language == lang }, id: \.id) { v in Text(v.name).tag(v.id) }
+                        }
+                    }
+                }
+                .frame(width: 220)
+            }
+            HStack {
+                Text("Speed").font(Theme.label(11)).foregroundStyle(Theme.ink2)
+                Slider(value: $rate, in: 0.5...1.6).frame(width: 160)
+                Text(String(format: "%.2f×", rate)).font(Theme.value(11)).foregroundStyle(Theme.ink3)
+            }
+            Text("Each word becomes a slice, labelled with the word, on its own key from C2 up.")
+                .font(Theme.label(11)).foregroundStyle(Theme.ink3)
+            HStack {
+                Spacer()
+                Button("Speak", action: go).keyboardShortcut(.defaultAction)
+                    .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(16)
+    }
+
+    private func go() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        speak(t, voice.isEmpty ? nil : voice, rate)
     }
 }

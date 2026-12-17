@@ -81,6 +81,10 @@ struct PianoRoll: View {
     @State private var hover: (pitch: Int, beat: Double)?
 
     private var drums: Bool { track.patch.engine == .drums }
+    /// The word a sampler key says, when its slice has one.
+    private func words(_ pitch: Int) -> String? {
+        track.patch.engine == .sampler ? track.patch.sampler.label(forKey: pitch) : nil
+    }
 
     var body: some View {
         let color = Theme.track(track.colorIndex)
@@ -355,6 +359,7 @@ struct PianoRoll: View {
         // The hovered row's key lights up and says its note, spelled in the key at that point.
         let hovered = hover.map { h -> (Int, String) in
             if drums { return (h.pitch, MusicTheory.drumDisplayNames[h.pitch] ?? MusicTheory.noteName(h.pitch)) }
+            if let word = words(h.pitch) { return (h.pitch, "“\(word)”") }
             let scale = studio.project.keyRegions(from: h.beat, to: h.beat + 0.001, track: track).first?.scale
             let names = HarmonicSpace.spelling(for: scale)
             return (h.pitch, names[((h.pitch % 12) + 12) % 12] + "\(h.pitch / 12 - 1)")
@@ -376,7 +381,7 @@ struct PianoRoll: View {
                              at: CGPoint(x: size.width - 4, y: y + rowH / 2), anchor: .trailing)
                     continue
                 }
-                let label: String? = drums ? MusicTheory.drumDisplayNames[p] : (p % 12 == 0 ? MusicTheory.noteName(p) : nil)
+                let label: String? = drums ? MusicTheory.drumDisplayNames[p] : (words(p) ?? (p % 12 == 0 ? MusicTheory.noteName(p) : nil))
                 if let label, rowH >= 9 {
                     ctx.draw(Text(label).font(Theme.label(min(10, rowH - 2))).foregroundColor(black ? Theme.onInk : Theme.ink2),
                              at: CGPoint(x: size.width - 4, y: y + rowH / 2), anchor: .trailing)
@@ -437,6 +442,12 @@ struct PianoRoll: View {
                                width: max(n.duration * ppb - 1, 3), height: rowH - 2)
                 let path = Path(roundedRect: r, cornerRadius: 3, style: .continuous)
                 ctx.fill(path, with: .color(color.opacity(0.4 + 0.6 * n.velocity)))
+                // A sampler's words, written on the notes that say them.
+                if let word = track.patch.sampler.label(forKey: n.pitch), track.patch.engine == .sampler, r.width > 18, rowH >= 9 {
+                    var c = ctx
+                    c.clip(to: path)
+                    c.draw(Text(word).font(Theme.label(min(10, rowH - 2))).foregroundColor(.white), at: CGPoint(x: r.minX + 3, y: r.midY), anchor: .leading)
+                }
             }
             if clip.length * ppb < size.width {
                 ctx.fill(Path(CGRect(x: clip.length * ppb, y: 0, width: size.width, height: size.height)), with: .color(Theme.body.opacity(0.7)))

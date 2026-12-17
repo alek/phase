@@ -179,7 +179,10 @@ final class TrackProcessor {
 
         if patch.engine == .drums, patch.drums.kit == .acoustic, KitPiece.forNote(pitch).isHat {
             for v in voices where v.active && KitPiece.forNote(v.pitch) == .openHat { v.kit.chokeNow() }
-        } else if patch.engine == .drums, DrumPiece.forNote(pitch).isHat {
+        } else if patch.engine == .drums, patch.drums.kit == .tr808 {
+            let circuit = TR808Piece.forNote(pitch).circuit
+            for v in voices where v.active && TR808Piece.forNote(v.pitch).circuit == circuit { v.tr808.chokeNow() }
+        } else if patch.engine == .drums, patch.drums.kit == .electronic, DrumPiece.forNote(pitch).isHat {
             for v in voices where v.active && DrumPiece.forNote(v.pitch) == .openHat { v.drum.chokeNow() }
         } else if patch.engine != .drums {
             for v in voices where v.active && !v.released && v.pitch == pitch { v.release(engine: patch.engine) }

@@ -38,6 +38,7 @@ final class Voice {
     let epiano = EPianoGen()
     let bass = BassGen()
     let kit = KitGen()
+    let tr808 = TR808Gen()
     let sampler = SamplerGen()
     /// A one-shot sample plays to its end whatever the key does (only stopping the song stops it).
     private var ignoresRelease = false
@@ -89,8 +90,11 @@ final class Voice {
         case .pluck: pluck.start(freq: freq, velocity: velocity, sr: sr)
         case .modal: modal.start(freq: freq, velocity: velocity, p: patch.modal, sr: sr)
         case .drums:
-            if patch.drums.kit == .acoustic { kit.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr) }
-            else { drum.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr) }
+            switch patch.drums.kit {
+            case .acoustic: kit.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr)
+            case .tr808: tr808.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr)
+            case .electronic: drum.start(note: pitch, velocity: velocity, p: patch.drums, sr: sr)
+            }
         case .poly: poly.start(velocity: velocity, p: patch.poly, sr: sr, retrigger: ampEnv.value < 0.001)
         case .piano: piano.start(note: pitch, freq: freq, velocity: velocity, p: patch.piano, sr: sr)
         case .epiano: epiano.start(note: pitch, freq: freq, velocity: velocity, p: patch.epiano, sr: sr)
@@ -128,6 +132,7 @@ final class Voice {
         ampEnv.reset(); modEnv.reset()
         drum.done = true
         kit.done = true
+        tr808.done = true
         sampler.stop()
         piano.level = 0
         epiano.level = 0
@@ -211,7 +216,11 @@ final class Voice {
         case .pluck: pluck.render(n, freq: freq, p: patch.pluck, sr: sr, bufL, bufR)
         case .modal: modal.render(n, freq: freq, sr: sr, held: !released, bufL, bufR)
         case .drums:
-            alive = patch.drums.kit == .acoustic ? kit.render(n, p: patch.drums, sr: sr, bufL, bufR) : drum.render(n, p: patch.drums, sr: sr, bufL, bufR)
+            switch patch.drums.kit {
+            case .acoustic: alive = kit.render(n, p: patch.drums, sr: sr, bufL, bufR)
+            case .tr808: alive = tr808.render(n, p: patch.drums, sr: sr, bufL, bufR)
+            case .electronic: alive = drum.render(n, p: patch.drums, sr: sr, bufL, bufR)
+            }
         case .poly: poly.render(n, freq: freq, key: curPitch, m: m, p: patch.poly, sr: sr, bufL, bufR)
         case .piano: alive = piano.render(n, p: patch.piano, sr: sr, bufL, bufR)
         case .epiano: alive = epiano.render(n, p: patch.epiano, sr: sr, bufL, bufR)

@@ -253,7 +253,7 @@ public enum SynthCatalog {
 
         // Drums
         choice("drums.kit", "Kit", "Kit", DrumKit.self, engine: .drums,
-               "electronic: drum machine; acoustic: modelled kit for breakbeats (heads, snare wires, real cymbals, ride bell 53, tambourine 54, shaker 70)")
+               "electronic: drum machine; tr808: modelled Roland TR-808 (congas 62-64, maracas 70, claves 75); acoustic: modelled kit for breakbeats (heads, snare wires, real cymbals, ride bell 53, tambourine 54, shaker 70)")
         num("drums.pitch", "Pitch", "Kit", -12, 12, unit: "st", engine: .drums, "Acoustic kit: whole-kit pitch, like a sped-up or slowed-down break")
         num("drums.room", "Room", "Kit", 0, 1, engine: .drums, "Acoustic kit: the room around the kit")
         num("drums.crunch", "Crunch", "Kit", 0, 1, engine: .drums, "Acoustic kit: old-sampler grit (12-bit, reduced rate)")

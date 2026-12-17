@@ -61,6 +61,19 @@ public enum Presets {
         }
     }
 
+    /// The modelled TR-808, with its knobs where most records leave them.
+    private static func tr808(_ name: String, _ edit: (inout DrumParams) -> Void) -> Preset {
+        make(name, "Drums", .drums) { p in
+            p.drums.kit = .tr808
+            p.drums.kickTune = 50; p.drums.kickDecay = 0.8; p.drums.kickPunch = 0.4; p.drums.kickClick = 0.3
+            p.drums.snareTune = 185; p.drums.snareSnappy = 0.6; p.drums.snareDecay = 0.2; p.drums.clapDecay = 0.22
+            p.drums.hatTone = 0.4; p.drums.hatDecay = 0.4; p.drums.cymbalDecay = 1.6
+            p.drums.tomTune = 1; p.drums.tomDecay = 0.4; p.drums.drive = 0.1
+            edit(&p.drums)
+            p.filter.type = .off; p.voice.level = 0.85; p.voice.velocitySens = 0
+        }
+    }
+
     private static func env(_ a: Double, _ d: Double, _ s: Double, _ r: Double) -> EnvelopeParams {
         EnvelopeParams(attack: a, decay: d, sustain: s, release: r)
     }
@@ -534,9 +547,13 @@ public enum Presets {
                 p.ampEnv = env(3, 1, 1, 4)
             },
             // Drums
-            make("808 Kit", "Drums", .drums) { p in
-                p.drums.kickTune = 45; p.drums.kickDecay = 0.9; p.drums.kickPunch = 0.45; p.drums.kickClick = 0.2
-                p.filter.type = .off; p.voice.level = 0.85
+            tr808("808 Kit") { _ in },
+            tr808("808 Boom") { p in
+                p.kickTune = 44; p.kickDecay = 1.8; p.kickPunch = 0.3; p.kickClick = 0.15; p.drive = 0.3
+            },
+            tr808("808 Electro") { p in
+                p.kickTune = 56; p.kickDecay = 0.4; p.kickPunch = 0.6; p.kickClick = 0.6
+                p.snareTune = 205; p.snareSnappy = 0.8; p.snareDecay = 0.15; p.hatDecay = 0.25
             },
             make("909 Kit", "Drums", .drums) { p in
                 p.drums.kickTune = 55; p.drums.kickDecay = 0.35; p.drums.kickPunch = 0.8; p.drums.kickClick = 0.7
