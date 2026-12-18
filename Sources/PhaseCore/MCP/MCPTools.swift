@@ -797,22 +797,37 @@ public final class MCPTools {
             set_synth params (sampler.*); the shared filter, envelopes and modulation apply too.
             Actions: load (track, path, slice_by), slice (track, slice_by), set_slice (track, slice, pitch/gain_db/reverse/start/end), \
             split (track, at), join (track, slice), slice_clip (clip, slice_by), get (track).
-            Words: speak (text, voice, rate, speech_pitch; track optional, else a new track) says text with a system voice into a sampler, \
-            a slice per word labelled with it; transcribe (track, language) cuts the loaded sample at the words it hears and labels them; \
+            Words: speak (text, voice, rate, speech_pitch, cut, seed, beat; track optional, else a new track) says text into a sampler, \
+            a slice per word labelled with it; with beat it also writes a clip there playing the speech as spoken. \
+            Voices: system voices (names from voices), or open neural voices that run on this Mac and install themselves on first use \
+            (no account; the first use of each downloads it, so it can take minutes): "piper:<voice>" (natural speech in ~40 languages, \
+            e.g. piper:en_US-lessac-medium, piper:en_GB-alan-medium, piper:en_US-libritts_r-medium#12 for speaker 12; [[ phonemes ]] say raw sounds, \
+            e.g. [[ aːːːː ]]), and "bark:v2/<lang>_speaker_<0-9>" (slow but expressive: words plus non-word sounds written as \
+            [laughs], [laughter], [sighs], [gasps], [clears throat], [music], "hmm…", "uh", and ♪ sung lines ♪; each take differs, seed repeats one). \
+            cut: words (a slice per word; the default, except Bark), sounds (a slice per sound between pauses, labelled after the prompt's [tag] \
+            or first word, numbered: "laughs", "laughs 2"…; Bark's default), whole (one slice played across the keys at its own pitch on sampler.rootNote: \
+            for sung or hummed tones to play as a melody). \
+            For a vocal piece, give each track its own voice and lines: speak into each track (a new track per call without track), then place them \
+            with beat, say or add_notes. \
+            transcribe (track, language) cuts the loaded sample at the words it hears and labels them; \
             set_slice label names a slice by hand; say (track, text, beat, step) writes a clip speaking text with the labelled slices \
-            (punctuation rests; step = beats per word, else each word's own length); voices lists the system voices. \
+            (punctuation rests; step = beats per word, else each word's own length); place (track, beat) writes a clip playing the sample as spoken; \
+            voices (engine: system/piper/bark, language) lists voices; install (engine) installs a neural engine ahead of time. \
             Labels are saved with the project.
             slice_by: transients (amount = sensitivity 0–1, default 0.5), equal (amount = count), beats (amount = beats per slice) or whole.
             """,
-             O(["action": E(["load", "slice", "set_slice", "split", "join", "slice_clip", "get", "speak", "transcribe", "say", "voices"], "What to do"), "track": trackRef,
+             O(["action": E(["load", "slice", "set_slice", "split", "join", "slice_clip", "get", "speak", "transcribe", "say", "place", "voices", "install"], "What to do"), "track": trackRef,
                 "path": S("Audio file to load (~ allowed)"), "clip": S("slice_clip: the audio clip"),
                 "slice_by": E(["transients", "equal", "beats", "whole"], "How to cut"), "amount": N("Sensitivity, count or beats, by slice_by"),
                 "slice": I("Slice index (from 0)"), "pitch": N("Slice pitch in semitones"), "gain_db": N("Slice gain in dB"),
                 "reverse": B("Play the slice backwards"), "start": N("Slice start, seconds into the file"), "end": N("Slice end, seconds into the file"),
-                "at": N("split: seconds into the file"), "text": S("speak/say: the words"), "voice": S("speak: voice name or identifier"),
+                "at": N("split: seconds into the file"), "text": S("speak/say: the words"), "voice": S("speak: a system voice's name or identifier, piper:<voice>[#speaker] or bark:v2/<lang>_speaker_<n>"),
+                "cut": E(["words", "sounds", "whole"], "speak: a slice per word, per sound, or one for it all"),
+                "seed": I("speak (Bark): which take; the same seed says it the same way"),
+                "engine": E(["system", "piper", "bark"], "voices/install: which voices"),
                 "rate": N("speak: speed, 1 = the voice's own"), "speech_pitch": N("speak: voice pitch multiplier, 0.5–2"),
-                "language": S("transcribe: language, e.g. en-US"), "label": S("set_slice: the slice's word"),
-                "beat": N("say: where the clip starts (after the last clip if omitted)"), "step": N("say: beats per word")], ["action"])) { a in
+                "language": S("transcribe: language, e.g. en-US; voices: only this language (en, en_US, de…)"), "label": S("set_slice: the slice's word"),
+                "beat": N("say/place/speak: where the clip starts (say/place: after the last clip if omitted; speak: no clip if omitted)"), "step": N("say: beats per word")], ["action"])) { a in
             let method = try a.str("slice_by").map { try SliceMethod.parse($0, amount: a.num("amount")) } ?? .transients(sensitivity: a.num("amount") ?? 0.5)
             @MainActor func describe(_ i: Int) -> JSONDict {
                 let t = s.project.tracks[i]
@@ -831,12 +846,38 @@ public final class MCPTools {
             }
             switch a.str("action") {
             case "voices":
-                return ["voices": SampleSpeech.voices.map { ["name": $0.name, "id": $0.id, "language": $0.language] }]
+                let engine = a.str("engine")
+                let lang = a.str("language")?.lowercased().replacingOccurrences(of: "-", with: "_")
+                func keep(_ l: String) -> Bool { lang.map { l.lowercased().replacingOccurrences(of: "-", with: "_").hasPrefix($0) } ?? true }
+                var d: JSONDict = [:]
+                if engine == nil || engine == "system" {
+                    d["system"] = SampleSpeech.voices.filter { keep($0.language) }.map { ["name": $0.name, "id": $0.id, "language": $0.language] }
+                }
+                for m in NeuralVoices.Model.allCases where engine == nil || engine == m.rawValue {
+                    let vs = try await NeuralVoices.voices(m).filter { keep($0.language) }
+                    d[m.rawValue] = ["about": m.summary, "installed": NeuralVoices.installed(m),
+                                     "voices": vs.map { ["id": $0.id, "name": $0.name, "language": $0.language, "downloaded": $0.installed] }] as JSONDict
+                }
+                return d
+            case "install":
+                guard let m = a.str("engine").flatMap(NeuralVoices.Model.init(rawValue:)) else { throw StudioError("install needs engine: piper or bark.") }
+                try await NeuralVoices.install(m)
+                return ["installed": m.rawValue]
             case "speak":
                 guard let text = a.str("text") else { throw StudioError("speak needs text.") }
                 let index = try a["track"].map { _ in try s.trackIndex(a["track"]) }
-                let i = try await s.speakToSampler(index, text: text, voice: a.str("voice"), rate: a.num("rate") ?? 1, pitch: a.num("speech_pitch") ?? 1)
-                return describe(i)
+                let cut = try a.str("cut").map { c -> SampleSpeech.Cut in
+                    guard let v = SampleSpeech.Cut(rawValue: c) else { throw StudioError("cut is words, sounds or whole.") }
+                    return v
+                }
+                let i = try await s.speakToSampler(index, text: text, voice: a.str("voice"), rate: a.num("rate") ?? 1, pitch: a.num("speech_pitch") ?? 1,
+                                                   cut: cut, seed: a.int("seed"))
+                var d = describe(i)
+                if let beat = a.num("beat") { d["clip"] = try s.writeSpoken(i, at: beat) }
+                return d
+            case "place":
+                let i = try s.trackIndex(a["track"])
+                return ["clip": try s.writeSpoken(i, at: a.num("beat")), "track": s.project.tracks[i].id]
             case "transcribe":
                 let i = try s.trackIndex(a["track"])
                 try await s.transcribeSample(i, language: a.str("language"))

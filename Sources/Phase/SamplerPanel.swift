@@ -66,9 +66,12 @@ struct SamplerPanel: View {
             }
             capsule("Speak…") { speaking = true }
                 .popover(isPresented: $speaking, arrowEdge: .bottom) {
-                    SpeakPopover { text, voice, rate in
+                    SpeakPopover { text, voice, rate, cut in
                         speaking = false
-                        run("Speaking…") { try await studio.speakToSampler(index, text: text, voice: voice, rate: rate) }
+                        let neural = NeuralVoices.Model.allCases.contains { m in voice?.hasPrefix(m.rawValue + ":") == true }
+                        let note = neural
+                            ? "Speaking (the first time downloads the voice)…" : "Speaking…"
+                        run(note) { try await studio.speakToSampler(index, text: text, voice: voice, rate: rate, cut: cut) }
                     }
                 }
                 .help("Say words with a system voice into the sampler, a slice per word")
@@ -387,37 +390,50 @@ private struct CutHandle: View {
 }
 
 
-/// Text to speak, a voice and a speed.
+/// Text to speak, a voice (a system one, or an open neural one: Piper or Bark), a speed and how
+/// to cut it.
 private struct SpeakPopover: View {
-    let speak: (String, String?, Double) -> Void
+    let speak: (String, String?, Double, SampleSpeech.Cut?) -> Void
     @State private var text = ""
+    @State private var engine = "system"
     @State private var voice = ""
+    @State private var piper = "en_US-lessac-medium"
+    @State private var piperVoices: [NeuralVoices.Voice] = []
+    @State private var barkLanguage = "en"
+    @State private var barkSpeaker = 6
+    @State private var cut = "auto"
     @State private var rate = 1.0
     private let voices = SampleSpeech.voices
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Speak into the sampler").font(Theme.title(13)).foregroundStyle(Theme.ink)
-            TextField("Words to say, e.g. one two three four", text: $text, onCommit: go)
-                .textFieldStyle(.roundedBorder).frame(width: 320)
-            HStack {
-                Picker("Voice", selection: $voice) {
-                    Text("System voice").tag("")
-                    ForEach(Dictionary(grouping: voices, by: \.language).keys.sorted(), id: \.self) { lang in
-                        Section(lang) {
-                            ForEach(voices.filter { $0.language == lang }, id: \.id) { v in Text(v.name).tag(v.id) }
-                        }
-                    }
-                }
-                .frame(width: 220)
+            TextField(engine == "bark" ? "e.g. [laughs] oh no… ♪ la la la ♪" : "Words to say, e.g. one two three four", text: $text, onCommit: go)
+                .textFieldStyle(.roundedBorder).frame(width: 340)
+            Picker("", selection: $engine) {
+                Text("System").tag("system")
+                Text("Piper").tag("piper")
+                Text("Bark").tag("bark")
             }
+            .pickerStyle(.segmented).labelsHidden().frame(width: 240)
+            voiceRow
             HStack {
                 Text("Speed").font(Theme.label(11)).foregroundStyle(Theme.ink2)
-                Slider(value: $rate, in: 0.5...1.6).frame(width: 160)
+                Slider(value: $rate, in: 0.5...1.6).frame(width: 160).disabled(engine == "bark")
                 Text(String(format: "%.2f×", rate)).font(Theme.value(11)).foregroundStyle(Theme.ink3)
             }
-            Text("Each word becomes a slice, labelled with the word, on its own key from C2 up.")
-                .font(Theme.label(11)).foregroundStyle(Theme.ink3)
+            HStack {
+                Text("Cut").font(Theme.label(11)).foregroundStyle(Theme.ink2)
+                Picker("", selection: $cut) {
+                    Text("Auto").tag("auto")
+                    Text("Words").tag("words")
+                    Text("Sounds").tag("sounds")
+                    Text("Whole").tag("whole")
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 240)
+            }
+            Text(help).font(Theme.label(11)).foregroundStyle(Theme.ink3).frame(width: 340, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Speak", action: go).keyboardShortcut(.defaultAction)
@@ -427,9 +443,80 @@ private struct SpeakPopover: View {
         .padding(16)
     }
 
+    @ViewBuilder private var voiceRow: some View {
+        HStack {
+            switch engine {
+            case "piper": piperPicker
+            case "bark": barkPicker
+            default: systemPicker
+            }
+        }
+    }
+
+    private var piperPicker: some View {
+        Picker("Voice", selection: $piper) {
+            if piperVoices.isEmpty { Text(piper).tag(piper) }
+            ForEach(Dictionary(grouping: piperVoices, by: \.language).keys.sorted(), id: \.self) { lang in
+                Section(lang) {
+                    ForEach(piperVoices.filter { $0.language == lang }, id: \.id) { v in
+                        Text(v.name + (v.installed ? "" : " ↓")).tag(String(v.id.dropFirst("piper:".count)))
+                    }
+                }
+            }
+        }
+        .frame(width: 300)
+        .task { piperVoices = (try? await NeuralVoices.voices(.piper)) ?? [] }
+    }
+
+    @ViewBuilder private var barkPicker: some View {
+        Picker("Voice", selection: $barkLanguage) {
+            ForEach(NeuralVoices.barkLanguages.sorted(by: { $0.value < $1.value }), id: \.key) { Text($0.value).tag($0.key) }
+        }
+        .frame(width: 180)
+        Picker("Speaker", selection: $barkSpeaker) {
+            ForEach(0..<10, id: \.self) { Text("\($0)").tag($0) }
+        }
+        .frame(width: 110)
+    }
+
+    private var systemPicker: some View {
+        Picker("Voice", selection: $voice) {
+            Text("System voice").tag("")
+            ForEach(Dictionary(grouping: voices, by: \.language).keys.sorted(), id: \.self) { lang in
+                Section(lang) {
+                    ForEach(voices.filter { $0.language == lang }, id: \.id) { v in Text(v.name).tag(v.id) }
+                }
+            }
+        }
+        .frame(width: 220)
+    }
+
+    private var help: String {
+        let what: String
+        switch engine {
+        case "piper": what = "Piper: open neural voices, run on this Mac. The first use installs Piper and each voice downloads once (↓, ~60 MB). "
+        case "bark": what = "Bark: expressive and slow (tens of seconds), each take different. Besides words it makes sounds: [laughs], [sighs], [gasps], [clears throat], hmm…, ♪ sung lines ♪. The first use downloads ~2 GB. "
+        default: what = ""
+        }
+        let how: String
+        switch cut {
+        case "words": how = "Each word becomes a slice, labelled with the word, on its own key from C2 up."
+        case "sounds": how = "Each sound between pauses becomes a slice, on its own key from C2 up."
+        case "whole": how = "All of it is one slice, played across the keys at its own pitch on the root note."
+        default: how = engine == "bark" ? "Each sound between pauses becomes a slice, on its own key from C2 up." : "Each word becomes a slice, labelled with the word, on its own key from C2 up."
+        }
+        return what + how
+    }
+
     private func go() {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        speak(t, voice.isEmpty ? nil : voice, rate)
+        let v: String?
+        switch engine {
+        case "piper": v = "piper:" + piper
+        case "bark": v = "bark:v2/\(barkLanguage)_speaker_\(barkSpeaker)"
+        default: v = voice.isEmpty ? nil : voice
+        }
+        speak(t, v, rate, SampleSpeech.Cut(rawValue: cut))
     }
 }
